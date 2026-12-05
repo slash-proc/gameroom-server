@@ -28,16 +28,21 @@ jobs:
         shell: bash
         env:
           RELEASE_TAG: ${{ github.ref_name }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
         run: |
           set -euo pipefail
           if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo '::error::Release tags must be vX.Y.Z without leading zeros, prerelease identifiers, or build metadata.'
             exit 1
           fi
+          if [[ ! "$DOCKERHUB_USERNAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+            echo '::error::Set the DOCKERHUB_USERNAME Actions variable to your lowercase Docker Hub login.'
+            exit 1
+          fi
           {
             printf 'tag=%s\n' "$RELEASE_TAG"
             printf 'version=%s\n' "${RELEASE_TAG#v}"
-            printf 'image=slash-proc/gameroom\n'
+            printf 'image=%s/gameroom\n' "$DOCKERHUB_USERNAME"
             printf 'created=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } >> "$GITHUB_OUTPUT"
 
@@ -76,7 +81,7 @@ jobs:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           if [[ -z "$DOCKERHUB_USERNAME" || -z "$DOCKERHUB_TOKEN" ]]; then
-            echo '::error::Set the DOCKERHUB_USERNAME Actions variable and DOCKERHUB_TOKEN Actions secret with write access to slash-proc/gameroom.'
+            echo '::error::Set the DOCKERHUB_USERNAME Actions variable and DOCKERHUB_TOKEN Actions secret with write access to its gameroom repository.'
             exit 1
           fi
       - name: Check out release source

@@ -14,16 +14,18 @@ HTTPS / WSS clients → your Ingress controller → ClusterIP Service → server
 
 ## Configure and build
 
-1. Replace `slash-proc/gameroom:replace-me` in
-   `base/deployment.yaml` with your released image. The
+1. Replace `your-dockerhub-username/gameroom:replace-me` in
+   `base/deployment.yaml` with your Docker Hub username and released tag or
+   digest. Kubernetes does not expand environment variables in image fields. The
    [tag-triggered workflow](../../.github/workflows/release-server.yml)
-   publishes `slash-proc/gameroom:vX.Y.Z` to Docker Hub; its Actions summary
+   publishes `<DOCKERHUB_USERNAME>/gameroom:vX.Y.Z` to Docker Hub; its Actions summary
    also records the immutable image digest. Use that image or digest directly.
-   For a manual build instead, run from the `gameroom-server` directory:
+   For a manual build instead, run from the `gameroom-server` directory.
+   Set `DOCKERHUB_USERNAME` in your shell to your Docker Hub username first:
 
    ```sh
-   docker build --target runtime -t slash-proc/gameroom:YOUR_TAG .
-   docker push slash-proc/gameroom:YOUR_TAG
+   docker build --target runtime -t "${DOCKERHUB_USERNAME}/gameroom:YOUR_TAG" .
+   docker push "${DOCKERHUB_USERNAME}/gameroom:YOUR_TAG"
    ```
 
 2. Replace `gameroom.example.com` in `base/ingress.yaml` and the `PUBLIC_URL`
@@ -153,7 +155,7 @@ and requires enrolling clients with that server.
 
 ## Enable Discord in the same pod
 
-The same `slash-proc/gameroom:vX.Y.Z` image supports both modes. Keep the image
+The same `<DOCKERHUB_USERNAME>/gameroom:vX.Y.Z` image supports both modes. Keep the image
 configured in `base/deployment.yaml`; the Discord overlay does not replace it.
 Create the `gameroom-discord` Secret with `DISCORD_APPLICATION_ID` and
 `DISCORD_PUBLIC_KEY`; `discord-secret.example.yaml` shows its shape. These values

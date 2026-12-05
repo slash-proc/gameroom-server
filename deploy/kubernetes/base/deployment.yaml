@@ -27,7 +27,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: server
-          image: slash-proc/gameroom:replace-me
+          image: your-dockerhub-username/gameroom:replace-me
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

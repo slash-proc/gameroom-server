@@ -120,10 +120,11 @@ The canonical cross-project contract is [PROTOCOL.md](PROTOCOL.md). The presente
 consumes its messages and HTTP API. This repository includes every source
 component needed by the server image, including `discord/`. No sibling checkout
 or named build context is required. A manual image build from the repository
-root is:
+root is below. Set `DOCKERHUB_USERNAME` in your shell to your Docker Hub username
+before running manual image commands.
 
 ```sh
-docker build --target runtime -t slash-proc/gameroom:vX.Y.Z .
+docker build --target runtime -t "${DOCKERHUB_USERNAME}/gameroom:vX.Y.Z" .
 ```
 
 Changes that break the contract require a new protocol version and a
@@ -193,8 +194,8 @@ cross-region coordination and server-to-server media relay are future work.
 For a manual push of an already-built local image, use the Docker CLI directly:
 
 ```sh
-docker tag gameroom-server:local slash-proc/gameroom:YOUR_TAG
-docker push slash-proc/gameroom:YOUR_TAG
+docker tag gameroom-server:local "${DOCKERHUB_USERNAME}/gameroom:YOUR_TAG"
+docker push "${DOCKERHUB_USERNAME}/gameroom:YOUR_TAG"
 ```
 
 No additional Compose file or rebuild is needed to tag and push an existing
@@ -206,7 +207,7 @@ runs when a stable `vX.Y.Z` Git tag is pushed. For example, `v1.2.3` publishes
 one Linux amd64 image to Docker Hub:
 
 ```text
-slash-proc/gameroom:v1.2.3
+<DOCKERHUB_USERNAME>/gameroom:v1.2.3
 ```
 
 The image contains the server, player, WASM, and Discord package. Set
@@ -222,8 +223,8 @@ only the server; the presenter has its own repository and version tags.
 Configure these values in the GitHub repository's Settings → Secrets and
 variables → Actions:
 
-- Variable `DOCKERHUB_USERNAME`: the Docker Hub login account with write access
-  to `slash-proc/gameroom`; it need not match the namespace.
+- Variable `DOCKERHUB_USERNAME`: the Docker Hub login account and image
+  namespace. Images publish to `<DOCKERHUB_USERNAME>/gameroom`.
 - Secret `DOCKERHUB_TOKEN`: that account's Docker Hub personal access token with
   write permission.
 
