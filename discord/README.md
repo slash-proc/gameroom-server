@@ -12,6 +12,16 @@ at the server's existing HTTPS listener at `/discord/interactions`. The server
 owns startup, HTTP sessions, and shutdown; no second bot service or loopback
 API connection is needed.
 
+From the server repository root:
+
+```sh
+DISCORD_ENABLED=true docker compose --env-file discord/.env up --build -d server
+```
+
+The flag can also be set in the server's `.env`. Set it to `false` and recreate
+the server container to disable Discord. The server uses one `compose.yaml` and
+one image for both settings.
+
 Enabled runtime configuration requires `DISCORD_APPLICATION_ID` and
 `DISCORD_PUBLIC_KEY`. The feature flag controls whether the module is
 loaded. The server calls its own control service directly, so embedded operation

@@ -148,12 +148,12 @@ To enable it from the repository root, supply the Discord package's private
 configuration as a Compose environment file:
 
 ```sh
-docker compose --env-file discord/.env \
-  -f compose.yaml -f compose.discord.yaml up --build -d server
+DISCORD_ENABLED=true docker compose --env-file discord/.env up --build -d server
 ```
 
-The overlay sets runtime configuration only. It uses the same image and build
-target as the base Compose file. The Python bot package remains independently
+The flag and Discord identity can also be set in `.env`; the ordinary
+`docker compose up --build -d server` command uses those values. No additional
+Compose file or image is needed. The Python bot package remains independently
 maintained and tested.
 
 Set `DISCORD_APPLICATION_ID` and `DISCORD_PUBLIC_KEY`, then configure Discord's
@@ -166,7 +166,13 @@ The embedded module needs neither a separate listener nor a bot-to-server
 service token. `DISCORD_BOT_TOKEN` is needed only for explicit command
 registration/setup; startup does not edit Discord's application or commands.
 The ordinary `tests` service checks both enabled and disabled operation.
-To disable Discord, set `DISCORD_ENABLED=false`; no image change is needed.
+To disable Discord from the repository root:
+
+```sh
+DISCORD_ENABLED=false docker compose --env-file discord/.env up -d server
+```
+
+Changing the flag recreates the server container; no image change is needed.
 Device identities, Discord ownership, and presets remain in the same data
 directory. Active rooms end when the server restarts.
 

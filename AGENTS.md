@@ -21,6 +21,8 @@ Use the simplest tool appropriate to the operation.
 
 Discord is disabled by default. `DISCORD_ENABLED` controls the bundled module
 at startup; do not introduce separate server image variants for it.
+Keep its environment settings in `compose.yaml`; do not add a separate Discord
+Compose file.
 
 Keep UI copy minimal and factual. Controls have names, facts have labeled values,
 and status/error messages are short. Do not add taglines, explanatory captions,
