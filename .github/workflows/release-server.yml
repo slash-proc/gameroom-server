@@ -20,7 +20,6 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
-      image: ${{ steps.version.outputs.image }}
       created: ${{ steps.version.outputs.created }}
     steps:
       - name: Require stable vX.Y.Z SemVer
@@ -28,21 +27,15 @@ jobs:
         shell: bash
         env:
           RELEASE_TAG: ${{ github.ref_name }}
-          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
         run: |
           set -euo pipefail
           if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo '::error::Release tags must be vX.Y.Z without leading zeros, prerelease identifiers, or build metadata.'
             exit 1
           fi
-          if [[ ! "$DOCKERHUB_USERNAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
-            echo '::error::Set the DOCKERHUB_USERNAME Actions variable to your lowercase Docker Hub login.'
-            exit 1
-          fi
           {
             printf 'tag=%s\n' "$RELEASE_TAG"
             printf 'version=%s\n' "${RELEASE_TAG#v}"
-            printf 'image=%s/gameroom\n' "$DOCKERHUB_USERNAME"
             printf 'created=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } >> "$GITHUB_OUTPUT"
 
@@ -71,17 +64,22 @@ jobs:
     needs: [version, test]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
     permissions:
       contents: read
     steps:
       - name: Check Docker Hub credentials
         shell: bash
         env:
-          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           if [[ -z "$DOCKERHUB_USERNAME" || -z "$DOCKERHUB_TOKEN" ]]; then
-            echo '::error::Set the DOCKERHUB_USERNAME Actions variable and DOCKERHUB_TOKEN Actions secret with write access to its gameroom repository.'
+            echo '::error::Set DOCKERHUB_USERNAME as an Actions variable or secret, and DOCKERHUB_TOKEN as an Actions secret with write access to its gameroom repository.'
+            exit 1
+          fi
+          if [[ ! "$DOCKERHUB_USERNAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+            echo '::error::DOCKERHUB_USERNAME must be your lowercase Docker Hub login.'
             exit 1
           fi
       - name: Check out release source
@@ -94,7 +92,7 @@ jobs:
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: docker.io
-          username: ${{ vars.DOCKERHUB_USERNAME }}
+          username: ${{ env.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build and publish versioned image
         id: image
@@ -105,7 +103,7 @@ jobs:
           target: runtime
           platforms: linux/amd64
           push: true
-          tags: ${{ needs.version.outputs.image }}:${{ needs.version.outputs.tag }}
+          tags: ${{ env.DOCKERHUB_USERNAME }}/gameroom:${{ needs.version.outputs.tag }}
           labels: |
             org.opencontainers.image.title=Gameroom server
             org.opencontainers.image.description=Sunshine relay control, WASM media processing, and read-only WSS fanout
@@ -122,7 +120,7 @@ jobs:
       - name: Record published digest
         shell: bash
         env:
-          IMAGE_NAME: ${{ needs.version.outputs.image }}
+          IMAGE_NAME: ${{ env.DOCKERHUB_USERNAME }}/gameroom
           IMAGE_TAG: ${{ needs.version.outputs.tag }}
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         run: |

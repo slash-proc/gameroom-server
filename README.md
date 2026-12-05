@@ -223,8 +223,9 @@ only the server; the presenter has its own repository and version tags.
 Configure these values in the GitHub repository's Settings → Secrets and
 variables → Actions:
 
-- Variable `DOCKERHUB_USERNAME`: the Docker Hub login account and image
-  namespace. Images publish to `<DOCKERHUB_USERNAME>/gameroom`.
+- Variable or secret `DOCKERHUB_USERNAME`: the Docker Hub login account and image
+  namespace. Images publish to `<DOCKERHUB_USERNAME>/gameroom`. If both are set,
+  the variable takes precedence.
 - Secret `DOCKERHUB_TOKEN`: that account's Docker Hub personal access token with
   write permission.
 
