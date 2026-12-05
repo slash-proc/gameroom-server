@@ -1,0 +1,184 @@
+"""One TLS listener for HTTP control APIs and the existing binary WSS transport."""
+import asyncio
+import contextlib
+import hmac
+import json
+import os
+from pathlib import Path
+import ssl
+
+from aiohttp import web, WSMsgType
+from websockets.exceptions import ConnectionClosed
+
+from .app import MAX_PACKET
+from .certificates import ensure_certificate
+from .control import ControlHub, ApiError
+
+
+class Socket:
+    """The small socket interface used by Broadcast, independent of HTTP stack."""
+    def __init__(self, socket, request):
+        self.socket, self.request = socket, request
+
+    async def send(self, value):
+        try:
+            if isinstance(value, bytes):
+                await self.socket.send_bytes(value)
+            else:
+                await self.socket.send_str(value)
+        except (ConnectionResetError, RuntimeError) as error:
+            raise ConnectionClosed(None, None) from error
+
+    async def recv(self):
+        message = await self.socket.receive()
+        if message.type in (WSMsgType.TEXT, WSMsgType.BINARY):
+            return message.data
+        raise ConnectionClosed(None, None)
+
+    async def close(self, code=1000, reason=""):
+        await self.socket.close(code=code, message=reason.encode())
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        try:
+            return await self.recv()
+        except ConnectionClosed:
+            raise StopAsyncIteration
+
+
+class HttpServer:
+    def __init__(self, broadcast, certificates):
+        self.broadcast, self.certificates = broadcast, certificates
+        directory = Path(os.environ.get("CONTROL_DIRECTORY", str(Path(certificates).parent / "control")))
+        self.hub = ControlHub(directory, broadcast.web_root)
+        self.legacy_enabled = os.environ.get("LEGACY_VIEWER_ENABLED", "1").lower() in ("1", "true", "yes")
+        broadcast.control = self.hub
+        self.websockets = set()
+        self.shutdown = None
+        self.discord = None
+
+    async def start(self, host, port, unix_socket=None):
+        tls = None
+        if os.environ.get("TLS_ENABLED", "1").lower() in ("1", "true", "yes"):
+            cert, key = ensure_certificate(self.certificates)
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.minimum_version = ssl.TLSVersion.TLSv1_2
+            tls.load_cert_chain(cert, key)
+        app = web.Application(client_max_size=128 * 1024)
+        if os.environ.get("DISCORD_ENABLED", "0").lower() in ("1", "true", "yes"):
+            from .discord import attach_discord
+            self.discord = attach_discord(app, self.hub)
+        app.router.add_route("*", "/{path:.*}", self.handle)
+        self.runner = web.AppRunner(app, access_log=None, shutdown_timeout=2)
+        await self.runner.setup()
+        site = web.UnixSite(self.runner, str(unix_socket), ssl_context=tls) if unix_socket else web.TCPSite(self.runner, host, port, ssl_context=tls)
+        await site.start()
+        self.sockets = site._server.sockets
+        return self
+
+    def close(self):
+        if self.shutdown is None:
+            self.shutdown = asyncio.create_task(self._close())
+
+    async def _close(self):
+        await asyncio.gather(*(socket.close(code=1001, message=b"Server shutting down") for socket in tuple(self.websockets)), return_exceptions=True)
+        await self.runner.cleanup()
+
+    async def wait_closed(self):
+        if self.shutdown:
+            await self.shutdown
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        self.close()
+        await self.wait_closed()
+
+    async def socket(self, request, handler, protocols=(), max_size=MAX_PACKET):
+        socket = web.WebSocketResponse(protocols=protocols, compress=False, max_msg_size=max_size, heartbeat=25)
+        await socket.prepare(request)
+        self.websockets.add(socket)
+        try:
+            await handler(Socket(socket, request))
+        finally:
+            self.websockets.discard(socket)
+            await socket.close()
+        return socket
+
+    async def handle(self, request):
+        try:
+            return await self.route(request)
+        except ApiError as error:
+            return web.json_response({"error": error.code, "message": error.message, **error.extra}, status=error.status, headers={"Cache-Control": "no-store"})
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return web.json_response({"error": "invalid_json", "message": "Expected a JSON object"}, status=400)
+
+    async def route(self, request):
+        path = request.path
+        upgrade = request.headers.get("Upgrade", "").lower() == "websocket"
+        if path == "/discord/interactions" and self.discord is None:
+            raise ApiError(404, "discord_disabled", "Discord integration is not enabled")
+        if path.startswith("/api/"):
+            return await self.hub.api(request)
+        if path == "/control":
+            if not upgrade:
+                raise ApiError(400, "websocket_required", "Use a device control WebSocket")
+            device = self.hub.authenticate_device(request)
+            if device.get("socket"):
+                raise ApiError(409, "already_connected", "This relay already has a control connection")
+            return await self.socket(request, lambda connection: self.hub.control(device, connection, request), max_size=65536)
+        if path.startswith("/ingest/") or path.startswith("/watch/"):
+            if not upgrade:
+                raise ApiError(400, "websocket_required", "Use a media WebSocket")
+            role, room_id = path.strip("/").split("/", 1)
+            room = self.hub.room(room_id)
+            if role == "ingest":
+                device = self.hub.authenticate_device(request)
+                if device["id"] != room["device_id"]:
+                    raise ApiError(403, "wrong_relay", "This room belongs to another relay")
+                return await self.socket(request, room["broadcast"].ingest)
+            offered = request.headers.get("Sec-WebSocket-Protocol", "").split(",")
+            supplied = next((value.strip()[6:] for value in offered if value.strip().startswith("token.")), "")
+            self.hub.authenticate_viewer(room, supplied)
+            # Keep the previous application name as an alias for already-open
+            # players. The token protocol is never selected or reflected.
+            return await self.socket(request, room["broadcast"].watch, protocols=("gameroom", "screenroom"))
+        if path.startswith("/status/"):
+            room = self.hub.room(path[len("/status/"):])
+            self.hub.authenticate_viewer(room, self.hub.bearer(request))
+            return self.response(self.broadcast.response(200, room["broadcast"].status()))
+        if path.startswith("/r/"):
+            # The fragment secret stays in the browser, including on Discord previews.
+            room_id = path[len("/r/"):]
+            self.hub.room(room_id)
+            response = self.static("/", request)
+            response.body = response.body.replace(b'hx-get="/status"', f'hx-get="/status/{room_id}"'.encode())
+            response.headers.pop("Content-Length", None)
+            return response
+        if upgrade:
+            if path in ("/watch", "/ingest") and not self.legacy_enabled:
+                raise ApiError(404, "legacy_disabled", "Use a tokenized room link and an enrolled relay")
+            if path == "/ingest":
+                if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), f"Bearer {self.broadcast.token}".encode()):
+                    raise ApiError(401, "relay_token_required", "Relay token required")
+                return await self.socket(request, self.broadcast.ingest)
+            if path == "/watch":
+                return await self.socket(request, self.broadcast.watch)
+            raise ApiError(404, "not_found", "Not found")
+        return self.static(path, request)
+
+    def static(self, path, request):
+        if request.method not in ("GET", "HEAD"):
+            raise ApiError(405, "method_not_allowed", "Use GET")
+        # Reuse the static allowlist and legacy status/health representation.
+        from types import SimpleNamespace
+        return self.response(self.broadcast.process_request(None, SimpleNamespace(path=path, headers={})))
+
+    @staticmethod
+    def response(response):
+        headers = dict(response.headers.raw_items())
+        headers["Referrer-Policy"] = "no-referrer"
+        return web.Response(status=response.status_code, body=response.body, headers=headers)

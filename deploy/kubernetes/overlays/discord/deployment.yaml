@@ -1,0 +1,20 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gameroom
+spec:
+  template:
+    spec:
+      containers:
+        - name: server
+          env:
+            - name: DISCORD_APPLICATION_ID
+              valueFrom:
+                secretKeyRef:
+                  name: gameroom-discord
+                  key: DISCORD_APPLICATION_ID
+            - name: DISCORD_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gameroom-discord
+                  key: DISCORD_PUBLIC_KEY

@@ -1,0 +1,160 @@
+"""Exercise independent playback limits with real H.264/Opus and WebCodecs.
+
+Runs an isolated ephemeral-port server/source; never uses a Sunshine machine.
+Run with the Compose browser service, with current web/server source mounted.
+"""
+import asyncio
+import contextlib
+import json
+import os
+from pathlib import Path
+import ssl
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from playwright.async_api import async_playwright
+from websockets.asyncio.client import connect
+
+from server.app import Broadcast
+from tests.media import demo_packets, source_info
+
+
+INSTRUMENT = """
+window.__fpsStats = {inputs: 0, outputs: 0, draws: 0, audio: 0, openFrames: 0, maxOpenFrames: 0};
+const NativeVideoDecoder = window.VideoDecoder;
+window.VideoDecoder = class extends NativeVideoDecoder {
+  constructor(options) {
+    super({...options, output(frame) {
+      const stats = window.__fpsStats;
+      stats.outputs++; stats.openFrames++;
+      stats.maxOpenFrames = Math.max(stats.maxOpenFrames, stats.openFrames);
+      const close = frame.close.bind(frame);
+      let closed = false;
+      frame.close = () => { if (!closed) { closed = true; stats.openFrames--; } close(); };
+      options.output(frame);
+    }});
+  }
+  decode(chunk) { window.__fpsStats.inputs++; super.decode(chunk); }
+};
+const NativeAudioDecoder = window.AudioDecoder;
+window.AudioDecoder = class extends NativeAudioDecoder {
+  constructor(options) {
+    super({...options, output(frame) { window.__fpsStats.audio++; options.output(frame); }});
+  }
+};
+const draw = CanvasRenderingContext2D.prototype.drawImage;
+CanvasRenderingContext2D.prototype.drawImage = function(...args) {
+  if (args[0] instanceof VideoFrame) window.__fpsStats.draws++;
+  return draw.apply(this, args);
+};
+const NativeWebSocket = window.WebSocket;
+window.WebSocket = class extends NativeWebSocket {
+  constructor(...args) { super(...args); window.__fpsSocket = this; }
+};
+"""
+
+
+async def publish(uri, certificate):
+    tls = ssl.create_default_context(cafile=str(certificate))
+    async with connect(uri, ssl=tls, proxy=None, compression=None,
+                       additional_headers={'Authorization': 'Bearer fps-browser-test'}) as socket:
+        await socket.send(source_info('Playback limit validation', 320, 180, 60))
+        async for record in demo_packets(320, 180, 60):
+            await socket.send(record)
+
+
+async def snapshot(page):
+    return await page.evaluate('({...window.__fpsStats})')
+
+
+async def measure(pages, seconds=3):
+    before = await asyncio.gather(*(snapshot(page) for page in pages))
+    await asyncio.sleep(seconds)
+    after = await asyncio.gather(*(snapshot(page) for page in pages))
+    return [{key: end[key] - start[key] for key in ('inputs', 'outputs', 'draws', 'audio')}
+            for start, end in zip(before, after)]
+
+
+async def main():
+    directory = Path('/app/build/browser/playback-limit')
+    directory.mkdir(parents=True, exist_ok=True)
+    os.environ.update(CONTROL_DIRECTORY=str(directory / 'control'), LEGACY_VIEWER_ENABLED='1', DISCORD_ENABLED='false')
+    application = Broadcast('fps-browser-test')
+    server = await application.start('127.0.0.1', 0, directory / 'tls')
+    port = server.sockets[0].getsockname()[1]
+    errors = []
+    async with server:
+        publisher = asyncio.create_task(publish(f'wss://localhost:{port}/ingest', directory / 'tls/localhost.crt'))
+        try:
+            while application.info is None:
+                if publisher.done():
+                    publisher.result()
+                await asyncio.sleep(0.01)
+            async with async_playwright() as playwright:
+                browser = await playwright.chromium.launch(executable_path='/usr/bin/chromium', headless=True,
+                    args=['--no-sandbox', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required'])
+                contexts = [await browser.new_context(ignore_https_errors=True, viewport={'width': 1440, 'height': 1120}) for _ in range(2)]
+                pages = []
+                for context in contexts:
+                    await context.add_init_script(INSTRUMENT)
+                    page = await context.new_page()
+                    page.on('pageerror', lambda error: errors.append(str(error)))
+                    await page.goto(f'https://localhost:{port}', wait_until='networkidle')
+                    pages.append(page)
+                await pages[0].locator('#playback-fps').select_option('30')
+                for page in pages:
+                    await page.locator('#watch').click()
+                    await page.wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
+                    await page.locator('#sound').click()
+                await asyncio.sleep(1)
+                limited, full = await measure(pages)
+                assert 0.4 < limited['draws'] / full['draws'] < 0.65, (limited, full)
+                assert 0.9 < limited['inputs'] / full['inputs'] < 1.1, (limited, full)
+                assert limited['audio'] > 200 and full['audio'] > 200, (limited, full)
+                assert full['draws'] > 140, full
+                # Choosing Source takes effect without a new WebSocket or audio restart.
+                await pages[0].locator('#playback-fps').select_option('0')
+                await asyncio.sleep(0.3)
+                unlimited, _ = await measure(pages)
+                assert unlimited['draws'] > limited['draws'] * 1.7, (limited, unlimited)
+                # Playback recovers after a main-thread stall rather than
+                # rejecting every subsequent frame as permanently late.
+                await pages[0].evaluate('() => { const end = performance.now() + 250; while (performance.now() < end) {} }')
+                recovered, _ = await measure(pages, 1)
+                assert recovered['draws'] > 35, recovered
+                # Another browser context keeps its own preference.
+                assert await pages[1].locator('#playback-fps').input_value() == '0'
+                await pages[0].locator('#playback-fps').select_option('30')
+                await pages[0].reload(wait_until='networkidle')
+                assert await pages[0].locator('#playback-fps').input_value() == '30'
+                await pages[0].locator('#watch').click()
+                await pages[0].wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
+                # Real decoded surfaces are released as frames are skipped/rendered.
+                stats = await asyncio.gather(*(snapshot(page) for page in pages))
+                assert all(item['maxOpenFrames'] <= 17 for item in stats), stats
+                await pages[0].screenshot(path=str(directory / 'player.png'), full_page=True)
+                for page in pages:
+                    assert await page.locator('#error').is_hidden(), await page.locator('#error').text_content()
+                    await page.locator('#pause').click()
+                    assert (await snapshot(page))['openFrames'] == 0
+                await pages[0].locator('#watch').click()
+                await pages[0].wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
+                await pages[0].evaluate('window.__fpsSocket.onclose({code: 1013})')
+                assert await pages[0].locator('#error').text_content() == 'Connection stalled'
+                assert not errors, errors
+                result = {'source_fps': 60, 'limited_30': limited, 'source': full,
+                          'switched_to_source': unlimited, 'independent_viewers': True,
+                          'recovered_after_stall': recovered, 'laggard_reconnect_message': True,
+                          'preference_persists': True, 'decoded_frames_released': True, 'page_errors': errors}
+                (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+                print(json.dumps(result, indent=2), flush=True)
+                await browser.close()
+        finally:
+            publisher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await publisher
+
+
+if __name__ == '__main__':
+    asyncio.run(main())

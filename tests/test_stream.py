@@ -1,0 +1,128 @@
+import asyncio
+import json
+from pathlib import Path
+import ssl
+import tempfile
+import unittest
+import urllib.request
+
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+
+from tests.media import create_demo, is_keyframe, packet, source_info
+from server.app import Broadcast
+from server.core import MediaCore, ROOT
+
+
+class CoreTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.work = ROOT / 'build/test-media'
+        cls.video, cls.audio = create_demo(cls.work, 320, 180, 30, 1)
+
+    def test_real_h264_and_opus(self):
+        core = MediaCore()
+        for i, frame in enumerate(self.video):
+            parsed = core.process(packet(1, frame, i * 33333, 33333, i, is_keyframe(frame)))
+            self.assertEqual(parsed['kind'], 1)
+            self.assertEqual(parsed['timestamp'], i * 33333)
+            self.assertTrue(parsed['codec'].startswith('avc1.'))
+            # AVCC output is length-prefixed; the browser receives complete NALs.
+            out = core.output()
+            offset = 0
+            while offset < len(out):
+                size = int.from_bytes(out[offset:offset + 4], 'big')
+                self.assertGreater(size, 0)
+                offset += 4 + size
+            self.assertEqual(offset, len(out))
+        for i, audio in enumerate(self.audio):
+            parsed = core.process(packet(2, audio, i * 10000, 10000, i))
+            self.assertEqual(parsed['kind'], 2)
+            self.assertEqual(core.output(), audio)
+
+    def test_corrupt_packets_and_false_keyframes_are_rejected(self):
+        frame = self.video[0]
+        valid = packet(1, frame, 0, 33333, key=True)
+        for invalid in [b'', b'junk', valid[:-1], b'BAD!' + valid[4:], packet(1, frame, 0, 33333, key=False), packet(2, b'x', 0, 0)]:
+            with self.subTest(length=len(invalid)), self.assertRaises(ValueError):
+                MediaCore().process(invalid)
+
+
+class TransportTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        work = ROOT / 'build/test-transport'
+        work.mkdir(parents=True, exist_ok=True)
+        self.directory = tempfile.TemporaryDirectory(dir=work)
+        self.app = Broadcast('test-relay')
+        self.server = await self.app.start('127.0.0.1', 0, Path(self.directory.name) / 'tls')
+        self.port = self.server.sockets[0].getsockname()[1]
+        self.tls = ssl.create_default_context(cafile=str(Path(self.directory.name) / 'tls/localhost.crt'))
+        self.url = f'wss://localhost:{self.port}'
+        self.clients = []
+
+    async def asyncTearDown(self):
+        for client in self.clients:
+            await client.close()
+        self.server.close()
+        await self.server.wait_closed()
+        self.directory.cleanup()
+
+    async def client(self, path, token=None):
+        client = await connect(self.url + path, ssl=self.tls, proxy=None,
+                               additional_headers={'Authorization': f'Bearer {token}'} if token else None)
+        self.clients.append(client)
+        return client
+
+    async def recv(self, client):
+        return await asyncio.wait_for(client.recv(), 3)
+
+    async def test_https_page_and_wasm(self):
+        def request(path):
+            with urllib.request.urlopen(f'https://localhost:{self.port}{path}', context=self.tls, timeout=3) as response:
+                return response.status, response.headers['Content-Type'], response.read()
+        status, mime, body = await asyncio.to_thread(request, '/')
+        self.assertEqual(status, 200)
+        self.assertIn(b'hx-get="/status"', body)
+        status, mime, body = await asyncio.to_thread(request, '/core.wasm')
+        self.assertEqual(mime, 'application/wasm')
+        self.assertEqual(body[:4], b'\x00asm')
+
+    async def test_wss_fans_out_identical_media_to_two_viewers(self):
+        first = await self.client('/watch')
+        second = await self.client('/watch')
+        self.assertEqual(json.loads(await self.recv(first))['type'], 'offline')
+        await self.recv(second)
+        publisher = await self.client('/ingest', 'test-relay')
+        await publisher.send(source_info('Test Sunshine bridge', 320, 180, 30))
+        self.assertEqual(json.loads(await self.recv(first))['source'], 'Test Sunshine bridge')
+        await self.recv(second)
+        video, audio = await asyncio.to_thread(create_demo, Path(self.directory.name) / 'media', 320, 180, 30, 1)
+        records = [packet(1, video[0], 0, 33333, key=True), packet(2, audio[0], 0, 10000),
+                   packet(1, video[1], 33333, 33333)]
+        for record in records:
+            await publisher.send(record)
+            self.assertEqual(await self.recv(first), record)
+            self.assertEqual(await self.recv(second), record)
+        self.assertEqual(self.app.packets, 3)
+
+    async def test_viewers_cannot_send_input_and_ingest_requires_token(self):
+        with self.assertRaises(InvalidStatus):
+            await self.client('/ingest', 'wrong')
+        viewer = await self.client('/watch')
+        await self.recv(viewer)
+        await viewer.send(json.dumps({'type': 'keyboard', 'key': 'x'}))
+        with self.assertRaises(ConnectionClosed):
+            await self.recv(viewer)
+        self.assertEqual(viewer.close_code, 1008)
+
+    async def test_malformed_source_is_closed(self):
+        publisher = await self.client('/ingest', 'test-relay')
+        await publisher.send(source_info('Malformed source', 320, 180, 30))
+        await publisher.send(b'not a media record')
+        with self.assertRaises(ConnectionClosed):
+            await self.recv(publisher)
+        self.assertEqual(publisher.close_code, 1008)
+
+
+if __name__ == '__main__':
+    unittest.main()

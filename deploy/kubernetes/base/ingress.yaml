@@ -1,0 +1,21 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gameroom
+spec:
+  # Replace with your installed controller's class, or omit to use its default.
+  ingressClassName: replace-with-your-ingress-class
+  tls:
+    - hosts: [gameroom.example.com]
+      secretName: gameroom-tls
+  rules:
+    - host: gameroom.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: gameroom
+                port:
+                  name: http

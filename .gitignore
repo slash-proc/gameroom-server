@@ -1,0 +1,10 @@
+.env
+data/
+build/
+target/
+**/__pycache__/
+.venv/
+*.egg-info/
+*.py[cod]
+web/core.wasm
+/core.[0-9]*

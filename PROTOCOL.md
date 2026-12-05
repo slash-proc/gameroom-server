@@ -1,0 +1,159 @@
+# GameStream WSS relay protocol, version 1
+
+GSW1 means **GameStream wrapper v1**: Gameroom's framing for assembled,
+compressed media, rather than a new video codec or the full GameStream session.
+
+The source relay pairs with Sunshine as one Moonlight client. `moonlight-common-c`
+handles GameStream control, RTSP, UDP reception, FEC, decryption and frame assembly.
+It emits compressed H.264, HEVC or AV1 with Opus; the server does not decode or
+re-encode video. Codec, resolution, frame rate, and bitrate are selected by the
+publishing client and advertised in its source description. All viewers of a
+room receive that same upstream format.
+
+This document is the canonical version 1 contract between independently built
+Gameroom clients, servers, and bots. `GSW1` and its version byte identify the
+binary media contract. The HTTP paths and JSON message types below are the
+current v1 control contract; adding optional fields is compatible, while an
+incompatible change requires a new version with explicit compatibility support.
+
+Both network legs are TLS WebSockets. An enrolled relay opens `/control` using
+its device bearer token and publishes media to `/ingest/<room>` using the same
+token. Only the room's owning device can publish. Viewers open `/watch/<room>`
+with subprotocols `gameroom` and `token.<viewing-secret>`; the server selects
+`gameroom`, never the secret-bearing protocol. The older `screenroom` protocol
+is retained as a compatibility alias. Viewer sockets accept no application
+messages, including keyboard, mouse, and gamepad messages.
+
+A viewing URL is `/r/<room>#token=<viewing-secret>`. The fragment stays in the
+browser and is not included in the HTTP request. HTMX status polling uses
+`Authorization: Bearer <viewing-secret>` on `/status/<room>`. Stop or relay
+disconnect revokes the room and closes its viewers.
+
+When explicitly enabled, the original compatibility routes `/ingest` and
+`/watch` use a shared `RELAY_TOKEN` for ingest and anonymous watching. They are
+disabled by default in the standalone server Compose configuration.
+
+## Identity and controls
+
+`POST /api/devices` uses `Authorization: Bearer <ADMIN_TOKEN>` and JSON
+`{"name":"My PC"}`. It returns `{device_id,device_token}`. Setup and bot tokens
+are distinct; neither viewing nor device tokens authorize the bot service API.
+
+The relay's first `/control` message is:
+
+```json
+{"type":"hello","device_id":"device-id","name":"My PC","settings":{"host":"192.168.1.10","app_id":null,"width":3840,"height":2160,"fps":120,"bitrate":60000,"codec":"av1"},"saved":true,"presets":[],"allow_discord":true}
+```
+
+Settings use integer pixels, frames per second, and kbps. Codecs are `h264`,
+`hevc`, or `av1`; application ID is an integer or null. Presets are
+`{name,settings}` records. Repeated `hello` messages synchronize preferences
+without replacing a live room.
+
+Local controls are
+`{type:"action",request_id,action,settings?,save_settings?}` where `action` is
+`start`, `settings`, `stop`, or `link`. The server sends capture commands back as
+`{type:"command",request_id,action,room_id?,settings?,save_settings?}`. The relay
+reports `{type:"result",request_id,ok,error?}`; only a failure matching the latest
+capture command can affect current room state. A link action returns
+`{type:"link",code,expires_in:300}` with a one-use Discord linking code.
+
+State messages are `{type:"state",room_id?,status,watch_url?,error?}`. A stream
+is `live` only after a valid video keyframe arrives; only then is its viewing
+link advertised. Applying new settings restarts capture in the same room and
+retains the viewing link and viewer connection.
+
+The separate Discord bot authenticates with `BOT_CONTROL_TOKEN`:
+
+| Request | JSON body / query |
+| --- | --- |
+| `POST /api/discord/link` | `{user_id,code}` |
+| `POST /api/discord/stream` | `{user_id,preset?,settings?,save_settings?}` |
+| `GET /api/rooms/<room>` | `?user_id=<caller>` |
+| `POST /api/discord/stop` | `{user_id}` |
+
+The server enforces the Discord account's linked device and `allow_discord`.
+The optional embedded bot receives signed HTTP interactions at
+`/discord/interactions` and invokes that same control service directly. It does
+not use the external bot bearer token internally; external bot deployments
+continue to use the HTTP API above. Startup never registers commands.
+Start returns HTTP 202 with `{room_id,status}`. Without explicit options it
+chooses saved settings, then a preset matching current settings, then the first
+preset. If none exist it returns HTTP 409 with
+`{error:"settings_required",message,settings}`. Room polling returns
+`{room_id,status,watch_url?,error?}`. Other failures use `{error,message}`.
+
+## Media records
+
+The publisher's first message is UTF-8 JSON:
+
+```json
+{"type":"source","source":"Sunshine · laptop","width":3840,"height":2160,"fps":120,"codec":"hevc","bitrate":60000}
+```
+
+The server forwards normalized source metadata to viewers, adding
+`audio: "opus"`, `sampleRate: 48000`, and `channels: 2`. A disconnected source is
+announced as `{"type":"offline"}`. Viewers may remain connected while the source
+changes. New viewers begin at a keyframe with the codec's in-band headers. The
+server requests a fresh keyframe from the publisher when a viewer joins. This is a
+server-to-publisher `{"type":"request_idr"}` control message; it cannot carry
+keyboard, mouse or gamepad input. The publisher signals its native client to
+request the frame. There is no periodic IDR request during normal playback.
+
+Each viewer has its own outgoing queue and sender task. The immutable media
+payload is shared between queues; it is not decoded or re-encoded per viewer.
+Queues hold at most 256 records and 16 MiB of payload each, excluding one
+in-flight record. A send may take at most two seconds; queued records older
+than half a second are not sent. Overflow, stale backlog, or a stalled send
+closes only that viewer with WebSocket code 1013. The player offers reconnection
+through Watch, which starts a fresh decoder at a new keyframe. The publisher
+and other viewers continue independently. These bounds apply to application
+queues, not to total browser/network buffering or end-to-end latency.
+
+Every subsequent publisher message is one binary media record. Header integers
+are unsigned little endian:
+
+| Offset | Bytes | Meaning |
+| --- | --- | --- |
+| 0 | 4 | ASCII `GSW1` |
+| 4 | 1 | Version `1` |
+| 5 | 1 | Kind: `1` video access/temporal unit, `2` Opus packet |
+| 6 | 1 | Flags: bit 0 means video random-access keyframe; otherwise zero |
+| 7 | 1 | Video codec: `1` H.264, `2` HEVC, `3` AV1. Audio uses zero; legacy video zero means H.264. |
+| 8 | 4 | Sequence number |
+| 12 | 4 | Payload byte count |
+| 16 | 8 | Presentation timestamp in microseconds on the shared source clock |
+| 24 | 4 | Duration in microseconds |
+| 28 | 4 | Reserved, zero |
+| 32 | variable | Compressed media payload |
+
+H.264 and HEVC payloads are complete Annex B access units. AV1 payloads are
+low-overhead OBU temporal units. Only SDR 8-bit 4:2:0 profiles are negotiated.
+Audio is standard stereo Opus,
+48 kHz, one packet per record. Both tracks share a source monotonic clock.
+
+`core/lib.rs` compiles to a standalone WASM module. The server runs it through
+Wasmtime to validate records and codec state. The browser runs the same module to
+validate records, parse codec headers, derive codec strings and identify keyframes.
+H.264 is converted to AVCC with an AVC decoder description. HEVC stays in Annex B
+with VPS/SPS/PPS in-band. AV1 stays in low-overhead OBU format with sequence headers
+in-band. Browser WebCodecs perform video and audio decoding; Web Audio plays
+decoded audio. WASM is a processing core, not a
+software video decoder. Hardware decoding is used when the browser supports
+it. No benchmark claim is made for WASM versus native code.
+
+The player's local **Playback FPS** selector defaults to Source and can cap
+display at 120, 60 or 30 fps. It skips decoded video outputs using their source
+timestamps, without removing encoded reference frames. Audio, incoming bitrate,
+and decoder input remain unchanged. The preference is stored in that browser
+and does not change the stream or other viewers. Pending render frames are
+bounded, and discarded decoded frames release their resources immediately.
+
+The WASM ABI exports input/output/configuration buffer pointers and lengths,
+`process_packet(length)`, packet type/flags/timestamp/duration, and the codec
+configuration revision. It imports no host APIs. The protocol is independent of
+Python and can be hosted by a future standalone executable.
+
+Decoded Opus is routed through one Web Audio GainNode per viewer. The player's
+0–100% slider updates that gain, affecting scheduled as well as future audio;
+mute sets gain to zero without changing the remembered slider level.

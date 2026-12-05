@@ -1,0 +1,19 @@
+# Optional local-server connection. The base project needs no neighboring files
+# or Docker networks when pointed at a publicly trusted remote HTTPS server.
+services:
+  bot:
+    environment:
+      GAMEROOM_CA_FILE: /certs/server.crt
+    networks: [default, gameroom]
+    volumes:
+      - type: bind
+        source: ${GAMEROOM_CA_FILE:-${SCREENROOM_CA_FILE:-../data/tls/localhost.crt}}
+        target: /certs/server.crt
+        read_only: true
+        bind:
+          create_host_path: false
+
+networks:
+  gameroom:
+    external: true
+    name: ${GAMEROOM_NETWORK:-${SCREENROOM_NETWORK:-gameroom-server_default}}

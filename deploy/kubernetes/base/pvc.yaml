@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gameroom-data
+spec:
+  accessModes: [ReadWriteOnce]
+  # Uses the cluster's default StorageClass; set storageClassName if needed.
+  resources:
+    requests:
+      storage: 1Gi

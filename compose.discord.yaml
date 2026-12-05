@@ -1,0 +1,8 @@
+# Optional in-process Discord integration; no separate bot service or port.
+services:
+  server:
+    environment:
+      DISCORD_ENABLED: "true"
+      DISCORD_APPLICATION_ID: ${DISCORD_APPLICATION_ID:?Set the Discord application ID}
+      DISCORD_PUBLIC_KEY: ${DISCORD_PUBLIC_KEY:?Set the Discord application public key}
+      LEGACY_VIEWER_ENABLED: "false"

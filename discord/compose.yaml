@@ -1,0 +1,41 @@
+name: gameroom-discord-bot
+services:
+  bot:
+    build:
+      context: .
+      target: runtime
+    ports:
+      - "127.0.0.1:${BOT_PORT:-18445}:8080"
+    environment:
+      PORT: 8080
+      DISCORD_PUBLIC_KEY: ${DISCORD_PUBLIC_KEY:-}
+      DISCORD_APPLICATION_ID: ${DISCORD_APPLICATION_ID:-}
+      GAMEROOM_URL: ${GAMEROOM_URL:-${SCREENROOM_URL:-https://server:18443}}
+      BOT_CONTROL_TOKEN: ${BOT_CONTROL_TOKEN:-}
+    restart: unless-stopped
+  check:
+    build:
+      context: .
+      target: check
+    profiles: [tools]
+  tooling:
+    build:
+      context: .
+      target: check
+    working_dir: /workspace
+    environment:
+      TMPDIR: /workspace/build/tmp
+      PYTHONDONTWRITEBYTECODE: 1
+    volumes:
+      - .:/workspace
+    profiles: [tools]
+  register:
+    build:
+      context: .
+      target: runtime
+    environment:
+      DISCORD_APPLICATION_ID: ${DISCORD_APPLICATION_ID:-}
+      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:-}
+      DISCORD_GUILD_ID: ${DISCORD_GUILD_ID:-}
+    command: ["python", "-m", "gameroom_discord_bot.register"]
+    profiles: [tools]

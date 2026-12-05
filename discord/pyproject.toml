@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gameroom-discord-bot"
+version = "0.3.0"
+description = "Signed Discord HTTP interactions for Gameroom relays"
+requires-python = ">=3.14"
+license = "GPL-3.0-or-later"
+dependencies = ["aiohttp==3.14.5", "cryptography==51.0.1"]
+
+[project.scripts]
+gameroom-discord-bot = "gameroom_discord_bot.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["gameroom_discord_bot*"]

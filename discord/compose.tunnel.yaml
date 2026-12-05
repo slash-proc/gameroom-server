@@ -1,0 +1,11 @@
+# Optional temporary HTTPS ingress for Discord's signed interactions requests.
+# No Cloudflare account, domain, credentials, or host port is required.
+services:
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.0
+    command: ["tunnel", "--no-autoupdate", "--url", "http://bot:8080"]
+    profiles: [tunnel]
+    depends_on:
+      bot:
+        condition: service_healthy
+    restart: "no"
