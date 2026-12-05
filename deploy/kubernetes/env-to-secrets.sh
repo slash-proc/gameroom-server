@@ -113,7 +113,7 @@ function header(name) {
   if (line !~ /^[A-Za-z_][A-Za-z0-9_]*[ \t]*=/) error("Expected KEY=VALUE assignment")
   equals = index(line, "=")
   key = trim(substr(line, 1, equals - 1))
-  if (key == "ADMIN_TOKEN" || key == "BOT_CONTROL_TOKEN" || key == "DISCORD_APPLICATION_ID" || key == "DISCORD_PUBLIC_KEY") {
+  if (key == "ADMIN_TOKEN" || key == "BOT_CONTROL_TOKEN" || key == "RELAY_ENROLLMENT_PASSWORD" || key == "DISCORD_APPLICATION_ID" || key == "DISCORD_PUBLIC_KEY") {
     values[key] = parse_value(substr(line, equals + 1))
   }
 }
@@ -128,6 +128,7 @@ END {
   }
   header("gameroom-server-secrets")
   print "  ADMIN_TOKEN: " yaml_string(values["ADMIN_TOKEN"])
+  if (values["RELAY_ENROLLMENT_PASSWORD"] != "") print "  RELAY_ENROLLMENT_PASSWORD: " yaml_string(values["RELAY_ENROLLMENT_PASSWORD"])
   if (values["BOT_CONTROL_TOKEN"] != "") print "  BOT_CONTROL_TOKEN: " yaml_string(values["BOT_CONTROL_TOKEN"])
   if (application != "") {
     print "---"

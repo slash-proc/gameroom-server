@@ -36,6 +36,12 @@ spec:
             - configMapRef:
                 name: gameroom-config
           env:
+            - name: RELAY_ENROLLMENT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: gameroom-server-secrets
+                  key: RELAY_ENROLLMENT_PASSWORD
+                  optional: true
             - name: ADMIN_TOKEN
               valueFrom:
                 secretKeyRef:

@@ -58,6 +58,9 @@ def main():
 
         page.on('websocket', socket_opened)
         page.goto(url, wait_until='networkidle')
+        page.locator('#stream-password').fill('smoke-viewer-password')
+        page.locator('#unlock-stream').click()
+        page.locator('#watch-layout').wait_for(state='visible')
         status_url = f'https://server:18443/status/{fixture["room_id"]}'
         valid = context.request.get(status_url, headers={'Authorization': f'Bearer {token}'})
         assert valid.status == 200, f'Authorized room status failed ({valid.status})'

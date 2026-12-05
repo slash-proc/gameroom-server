@@ -1,5 +1,29 @@
 # Gameroom server
 
+## Access
+
+The server owner sets `RELAY_ENROLLMENT_PASSWORD` for enrolling presenters. If
+omitted, the server generates it in `data/control/bootstrap.env` (mode 0600).
+The existing setup token also remains valid. Enrollment returns a device token
+that the presenter saves, so reconnecting does not require the password again.
+Enrollment passwords allow creating new relay identities; keep them private.
+
+Each stream owner sets **Stream password** in the presenter. Ordinary viewing
+links require that password. The server stores a salted scrypt hash, and a
+successful password check grants a room-scoped, Secure, HttpOnly cookie for
+12 hours. Changing the password invalidates existing grants and closes current
+viewer sockets. Stopping a stream or disconnecting its presenter revokes its
+links and grants. Password attempts are rate limited.
+
+Discord-issued links contain a separate viewing token that bypasses the stream
+password. These links can be forwarded, so anyone holding one can watch until
+the stream ends. The presenter never receives that bypass token. Discord works
+without setting a viewing password; ordinary links remain blocked until the
+owner sets one. Standalone streaming and password access require no Discord
+account or integration. The anonymous legacy `/watch` route is disabled.
+Upgrade the presenter alongside the server to set a stream password. Existing
+device enrollment and Sunshine pairing remain valid.
+
 HTTPS control, authenticated WSS ingest, read-only fanout, and the browser player
 for Gameroom. Its single image includes the Discord package in `discord/`;
 the desktop relay is not part of the server build. The Rust WASM
@@ -48,12 +72,11 @@ docker compose up --build -d server
 
 The listener is available at `https://localhost:18443`. Use a native Gameroom
 client to enroll and start a stream, then open its private viewing link. The root
-page is also served, but anonymous legacy watching is disabled by default in this
-standalone Compose file. `LEGACY_VIEWER_ENABLED=1` enables the compatibility
-`/ingest` and `/watch` paths for the original shared-token example.
+page is also served and asks for a stream link. `LEGACY_VIEWER_ENABLED=1` retains
+the compatibility `/ingest` path; anonymous `/watch` is always disabled.
 
-On first startup, `data/control/bootstrap.env` contains the GUI enrollment token
-and a separate bot service token. TLS certificates and the device database are
+On first startup, `data/control/bootstrap.env` contains the relay enrollment
+password, setup token, and a separate bot service token. TLS certificates and the device database are
 persisted under `data/tls` and `data/control`. Set `PUBLIC_URL` to a public HTTPS
 origin before sharing links outside the local example. See
 [configuration and controls](server/README.md) for credential and room behavior.

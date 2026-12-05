@@ -33,7 +33,16 @@
   </header>
 
   <main class="shell" id="main-content">
-    <div class="watch-layout" id="watch-layout">
+    <section class="access-card" id="viewer-access" aria-labelledby="access-title">
+      <h1 id="access-title">Stream access</h1>
+      <form id="password-form" hidden>
+        <label for="stream-password">Stream password</label>
+        <input id="stream-password" type="password" autocomplete="current-password" maxlength="256" required>
+        <button class="primary" id="unlock-stream" type="submit">Continue</button>
+      </form>
+      <p id="access-status" role="status">Checking access</p>
+    </section>
+    <div class="watch-layout" id="watch-layout" hidden>
       <div class="watch-column">
         <section class="player-card" aria-label="Live video player">
           <div class="screen" id="screen">
@@ -67,7 +76,7 @@
       <aside class="room-sidebar" aria-label="Stream details">
         <section class="room-card source-panel">
           <div class="panel-heading"><h2>Stream details</h2></div>
-          <div id="source-status" hx-get="/status" hx-trigger="load, every 2s" hx-swap="innerHTML"><div class="source"><span class="dot"></span><strong>No source connected</strong></div></div>
+          <div id="source-status" hx-get="/status" hx-trigger="refresh, every 2s" hx-swap="innerHTML"><div class="source"><span class="dot"></span><strong>No source connected</strong></div></div>
         </section>
       </aside>
     </div>

@@ -16,6 +16,7 @@ services:
       CONTROL_DIRECTORY: /app/data/control
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       BOT_CONTROL_TOKEN: ${BOT_CONTROL_TOKEN:-}
+      RELAY_ENROLLMENT_PASSWORD: ${RELAY_ENROLLMENT_PASSWORD:-}
       PUBLIC_URL: ${PUBLIC_URL:-}
       LEGACY_VIEWER_ENABLED: ${LEGACY_VIEWER_ENABLED:-0}
       RELAY_TOKEN: ${RELAY_TOKEN:-local-example-relay}
@@ -51,6 +52,7 @@ services:
     profiles: [test]
     environment:
       VIEWER_URL: ${VIEWER_URL:-https://server:18443}
+      STREAM_PASSWORD: ${STREAM_PASSWORD:-}
       TMPDIR: /app/build/tmp
     volumes:
       - ./build/browser:/app/build/browser

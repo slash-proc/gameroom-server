@@ -58,7 +58,13 @@ class ControlHub:
         stored = dict(line.split("=", 1) for line in bootstrap_path.read_text().splitlines() if "=" in line) if bootstrap_path.exists() else {}
         self.admin_token = os.environ.get("ADMIN_TOKEN") or stored.get("ADMIN_TOKEN") or secrets.token_urlsafe(32)
         self.bot_token = os.environ.get("BOT_CONTROL_TOKEN") or stored.get("BOT_CONTROL_TOKEN") or secrets.token_urlsafe(32)
-        self.write_private(bootstrap_path, f"ADMIN_TOKEN={self.admin_token}\nBOT_CONTROL_TOKEN={self.bot_token}\n")
+        enrollment_password = os.environ.get("RELAY_ENROLLMENT_PASSWORD") or stored.get("RELAY_ENROLLMENT_PASSWORD") or secrets.token_urlsafe(24)
+        if "\n" in enrollment_password or "\r" in enrollment_password:
+            raise ValueError("RELAY_ENROLLMENT_PASSWORD must be a single line")
+        from .viewers import password_digest, PasswordAttempts
+        self.enrollment_hash = password_digest(enrollment_password)
+        self.enrollment_attempts = PasswordAttempts()
+        self.write_private(bootstrap_path, f"ADMIN_TOKEN={self.admin_token}\nBOT_CONTROL_TOKEN={self.bot_token}\nRELAY_ENROLLMENT_PASSWORD={enrollment_password}\n")
         self.public_url = os.environ.get("PUBLIC_URL", "").rstrip("/")
         if self.public_url and (urlsplit(self.public_url).scheme != "https" or urlsplit(self.public_url).path not in ("", "/")):
             raise ValueError("PUBLIC_URL must be an HTTPS origin")
@@ -94,8 +100,13 @@ class ControlHub:
 
     @staticmethod
     def authenticate_viewer(room, token):
-        if not token or not hmac.compare_digest(digest(token), room["token_hash"]):
-            raise ApiError(401, "invalid_viewer_token", "This viewing link is invalid or has expired")
+        if token:
+            hashed = digest(token)
+            if hmac.compare_digest(hashed, room["discord_token_hash"]):
+                return "discord"
+            if hmac.compare_digest(hashed, room["token_hash"]):
+                return "password"
+        raise ApiError(401, "invalid_viewer_token", "This viewing link is invalid or has expired")
 
     def room(self, room_id):
         room = self.rooms.get(room_id)
@@ -117,10 +128,10 @@ class ControlHub:
             await self.send(device, {"type": "state", **self.room_state(room)})
 
     @staticmethod
-    def room_state(room):
+    def room_state(room, discord=False):
         result = {"room_id": room["id"], "status": room["status"]}
         if room["status"] == "live":
-            result["watch_url"] = room["watch_url"]
+            result["watch_url"] = room["discord_watch_url"] if discord else room["watch_url"]
         if room.get("error"):
             result["error"] = room["error"]
         return result
@@ -139,9 +150,12 @@ class ControlHub:
 
     def new_room(self, device):
         from .app import Broadcast
-        room_id, token = secrets.token_urlsafe(18), secrets.token_urlsafe(32)
+        room_id, token, discord_token = secrets.token_urlsafe(18), secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         room = {"id": room_id, "device_id": device["id"], "status": "starting", "token_hash": digest(token),
-                "watch_url": f'{device["origin"]}/r/{room_id}#token={token}'}
+                "watch_url": f'{device["origin"]}/r/{room_id}#token={token}',
+                "discord_token_hash": digest(discord_token),
+                "discord_watch_url": f'{device["origin"]}/r/{room_id}#token={discord_token}',
+                "password_hash": device.get("viewer_password_hash", "")}
         room["broadcast"] = Broadcast(web_root=self.web_root, on_live=lambda: self.live(room), on_offline=lambda: self.offline(room))
         self.rooms[room_id] = room
         device["room_id"] = room_id
@@ -155,7 +169,9 @@ class ControlHub:
             return {"status": "stopped"}
         room["status"] = "stopped"
         room["token_hash"] = ""
+        room["discord_token_hash"] = ""
         room["watch_url"] = ""
+        room["discord_watch_url"] = ""
         broadcast = room["broadcast"]
         connections = tuple(broadcast.viewers) + ((broadcast.publisher,) if broadcast.publisher else ())
         await asyncio.gather(*(connection.close(1000, "Stream ended") for connection in connections), return_exceptions=True)
@@ -197,10 +213,14 @@ class ControlHub:
     async def api(self, request):
         path = request.path
         if path == "/api/devices":
-            self.require_role(request, self.admin_token)
             if request.method != "POST":
                 raise ApiError(405, "method_not_allowed", "Use POST")
             body = await self.body(request)
+            supplied = body.get("password")
+            setup = hmac.compare_digest(digest(self.bearer(request)), digest(self.admin_token))
+            setup = setup or (isinstance(supplied, str) and hmac.compare_digest(digest(supplied), digest(self.admin_token)))
+            if not setup:
+                await self.enrollment_attempts.verify(request.remote, body.get("password"), self.enrollment_hash)
             name = body.get("name", "My PC")
             if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
                 raise ApiError(400, "invalid_name", "Name this relay (up to 80 characters)")
@@ -238,7 +258,7 @@ class ControlHub:
             room = self.room(path[len("/api/rooms/"):])
             if room["device_id"] != device["id"]:
                 raise ApiError(403, "wrong_owner", "This is another user's stream")
-            return self.room_state(room)
+            return self.room_state(room, discord=True)
         if not isinstance(body, dict):
             raise ApiError(400, "invalid_json", "Expected a JSON object")
         if path == "/api/discord/link":
@@ -282,7 +302,29 @@ class ControlHub:
         if chosen is None:
             raise ApiError(409, "settings_required", "Choose stream settings before starting", settings=device.get("settings"))
         save = body.get("save_settings") if "save_settings" in body else bool(device.get("saved_settings"))
-        return await self.start(device, chosen, save is True)
+        await self.start(device, chosen, save is True)
+        return self.room_state(self.room(device["room_id"]), discord=True)
+
+    async def viewer_password(self, device, password):
+        from .viewers import password_digest, password_matches, password_bytes
+        encoded = password_bytes(password)
+        if not isinstance(password, str) or (password and not encoded) or len(encoded) > 256:
+            raise ApiError(400, "invalid_password", "Use a password of 1 to 256 UTF-8 bytes")
+        previous = device.get("viewer_password_hash", "")
+        if not password and not previous:
+            return
+        if password and await asyncio.to_thread(password_matches, password, previous):
+            return
+        hashed = await asyncio.to_thread(password_digest, password) if password else ""
+        device["viewer_password_hash"] = hashed
+        self.persist()
+        room = self.rooms.get(device.get("room_id"))
+        if room:
+            room["password_hash"] = hashed
+            # Existing grants depend on the password hash. Reconnect viewers
+            # immediately so a changed password also takes effect on open WSS.
+            await asyncio.gather(*(viewer.close(1000, "Stream password changed")
+                                   for viewer in tuple(room["broadcast"].viewers)), return_exceptions=True)
 
     @staticmethod
     async def body(request):
@@ -314,6 +356,8 @@ class ControlHub:
                         if message.get("device_id", device["id"]) != device["id"]:
                             raise ApiError(403, "wrong_device", "This token belongs to another relay")
                         device["settings"] = settings(message.get("settings"))
+                        if "stream_password" in message:
+                            await self.viewer_password(device, message["stream_password"])
                         device["allow_discord"] = message.get("allow_discord", True) is True
                         if message.get("saved") is True:
                             device["saved_settings"] = device["settings"]
@@ -353,6 +397,10 @@ class ControlHub:
                         elif action == "stop":
                             result = await self.stop(device)
                         elif action in ("start", "settings"):
+                            if "stream_password" in message:
+                                await self.viewer_password(device, message["stream_password"])
+                            if not device.get("viewer_password_hash"):
+                                raise ApiError(409, "stream_password_required", "Set a stream password before starting")
                             chosen = message.get("settings") or device.get("settings")
                             result = await self.start(device, chosen, message.get("save_settings") is True, action, request_id)
                         else:

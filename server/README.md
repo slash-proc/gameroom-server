@@ -6,10 +6,10 @@ Setup tokens
 ------------
 
 On first start the server creates `data/control/bootstrap.env` with an
-`ADMIN_TOKEN` (GUI enrollment/setup) and a separate `BOT_CONTROL_TOKEN` (Discord
-service). This file has mode 0600. Set either environment variable explicitly to
+`RELAY_ENROLLMENT_PASSWORD`, `ADMIN_TOKEN` (advanced setup) and a separate
+`BOT_CONTROL_TOKEN` (external service). This file has mode 0600. Set their environment variables explicitly to
 override its generated value. External bot deployments use the bot service token;
-the Windows/Linux GUI consumes the setup token once and then stores its own
+the Windows/Linux GUI consumes the enrollment password/setup token once and then stores its own
 device token. Device credentials are stored as SHA-256 hashes in `devices.json`.
 
 Mount `data/control` persistently along with `data/tls`. Set `PUBLIC_URL` to the
@@ -18,10 +18,9 @@ Without it, the server uses the host of the authenticated control connection.
 Use a publicly trusted certificate in deployment, or explicitly import the
 server certificate into the GUI/bot trust configuration for local testing.
 
-`LEGACY_VIEWER_ENABLED=1` preserves the original anonymous `/watch` viewer and
-shared-token `/ingest` sender for this working local example. Set it to `0` in a
-room-only deployment. New `/watch/<room>` paths always require a separate viewing
-secret, regardless of this compatibility setting.
+`LEGACY_VIEWER_ENABLED=1` preserves shared-token `/ingest` only. Anonymous
+`/watch` is disabled. `/watch/<room>` requires a viewing secret plus a password
+grant, or a separate Discord-issued viewing secret. See [Access](../README.md#access).
 
 Control contract
 ----------------
@@ -29,14 +28,16 @@ Control contract
 `Authorization: Bearer <ADMIN_TOKEN>` authorizes `POST /api/devices` with
 `{"name":"My PC"}`. The response is `{device_id,device_token}`. Device tokens
 authorize `/control` and only that device's `/ingest/<room>` path.
+Alternatively, enroll with JSON `{name,password}` containing the server's relay
+enrollment password. The setup token is also accepted in that password field.
 
 The device opens a WSS `/control` connection, then sends a `hello` message with
-`device_id`, `settings`, `saved`, `presets`, and `allow_discord`. Repeated `hello`
+`device_id`, `settings`, `saved`, `presets`, `allow_discord`, and `stream_password`. Repeated `hello`
 messages synchronize changes to local presets and preferences. Settings contain
 `host`, optional `app_id`, `width`, `height`, `fps`, `bitrate` in kbps, and `codec`
 (`h264`, `hevc`, or `av1`). Presets are `{name,settings}` objects.
 
-Local actions are `{type:"action",request_id,action,settings,save_settings}`;
+Local actions are `{type:"action",request_id,action,settings,save_settings,stream_password}`;
 `action` is `start`, `settings`, `stop`, or `link`. The server sends native capture
 commands back as `{type:"command",request_id,action,room_id,settings}`. The device
 reports failures with `{type:"result",request_id,ok:false,error}`. State messages

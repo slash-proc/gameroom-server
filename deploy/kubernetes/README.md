@@ -45,6 +45,7 @@ HTTPS / WSS clients → your Ingress controller → ClusterIP Service → server
    kubectl create namespace gameroom
    umask 077
    printf 'ADMIN_TOKEN=%s\n' "$(openssl rand -hex 32)" > server-secrets.env
+   printf 'RELAY_ENROLLMENT_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> server-secrets.env
    kubectl -n gameroom create secret generic gameroom-server-secrets \
      --from-env-file=server-secrets.env
    kubectl -n gameroom create secret tls gameroom-tls \
@@ -71,9 +72,12 @@ From the server repository root:
 
 Pass the files that exist in your installation. Later files override earlier
 ones; placing `bootstrap.env` last preserves the server's generated tokens.
-`ADMIN_TOKEN` is required. `BOT_CONTROL_TOKEN` is optional. The Discord
+`ADMIN_TOKEN` is required. `BOT_CONTROL_TOKEN` and `RELAY_ENROLLMENT_PASSWORD`
+are optional; the server generates omitted values in its persistent bootstrap file. The Discord
 application ID and public key must either both be present or both be absent.
 Other variables, including `DISCORD_BOT_TOKEN`, are omitted.
+Stream passwords are set by relay owners in the presenter. They are not server
+environment settings and are not part of this Secret.
 
 For the existing parent workspace test setup, run from that workspace root:
 

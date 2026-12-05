@@ -50,6 +50,7 @@ class SecretConversionTests(unittest.TestCase):
     def test_merge_quotes_and_key_filtering(self):
         first = self.env("first.env", "# comment\r\nexport ADMIN_TOKEN=old\r\n"
                          "BOT_CONTROL_TOKEN='service # token' # comment\r\n"
+                         "RELAY_ENROLLMENT_PASSWORD='enroll test'\r\n"
                          "DISCORD_APPLICATION_ID=123456\r\n"
                          f"DISCORD_PUBLIC_KEY={'ab' * 32}\r\n"
                          "DISCORD_BOT_TOKEN=must-not-copy\r\nPUBLIC_URL=https://example.com\r\n")
@@ -59,7 +60,7 @@ class SecretConversionTests(unittest.TestCase):
         server, discord = self.documents()
         self.assertEqual(server, {"name": "gameroom-server-secrets", "namespace": "gameroom-eu",
                          "values": {"ADMIN_TOKEN": 'quoted "token" \\value\nline',
-                                    "BOT_CONTROL_TOKEN": "service # token"}})
+                                    "BOT_CONTROL_TOKEN": "service # token", "RELAY_ENROLLMENT_PASSWORD": "enroll test"}})
         self.assertEqual(discord["name"], "gameroom-discord")
         self.assertEqual(discord["values"], {"DISCORD_APPLICATION_ID": "123456", "DISCORD_PUBLIC_KEY": "ab" * 32})
         self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)

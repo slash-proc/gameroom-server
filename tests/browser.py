@@ -50,6 +50,10 @@ with sync_playwright() as p:
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.on('console', lambda message: print('browser:', message.type, message.text, flush=True) if message.type == 'error' else None)
     page.goto(url, wait_until='networkidle')
+    if page.locator('#password-form').is_visible():
+        page.locator('#stream-password').fill(os.environ['STREAM_PASSWORD'])
+        page.locator('#unlock-stream').click()
+        page.locator('#watch-layout').wait_for(state='visible')
     page.screenshot(path=str(output / 'player-standby.png'), full_page=True)
     page.locator('#watch').click()
     try:

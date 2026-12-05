@@ -45,10 +45,10 @@ def generate(directory):
     return list(zip(frames, [bool(frame['key_frame']) for frame in metadata]))
 
 
-async def publish(uri, certificate, frames):
+async def publish(uri, certificate, frames, token):
     context = ssl.create_default_context(cafile=str(certificate))
     async with connect(uri, ssl=context, proxy=None,
-                       additional_headers={'Authorization': 'Bearer av1-isolated-test'},
+                       additional_headers={'Authorization': f'Bearer {token}'},
                        compression=None) as websocket:
         await websocket.send(source_info('Generated AV1 validation', 320, 180, 30, 'av1', 60000))
         sequence = 0
@@ -90,6 +90,9 @@ async def exercise(browser_name, url, directory):
         sockets = []
         page.on('websocket', lambda socket: sockets.append(socket.url))
         await page.goto(url, wait_until='networkidle')
+        if await page.locator('#password-form').is_visible():
+            from tests.viewer_fixture import unlock, PASSWORD
+            await unlock(page, os.environ.get('STREAM_PASSWORD') or PASSWORD)
         capabilities = await page.evaluate('''async () => ({
           videoDecoder: !!window.VideoDecoder,
           audioDecoder: !!window.AudioDecoder,
@@ -118,8 +121,9 @@ async def exercise(browser_name, url, directory):
             raise AssertionError(await page.locator('#error').inner_text())
         if errors:
             raise AssertionError(errors)
+        await page.wait_for_function("document.getElementById('source-status').textContent.includes('Viewers')")
         result = {
-            'browser': browser_name, 'url': url, 'capabilities': capabilities,
+            'browser': browser_name, 'capabilities': capabilities,
             'changing_decoded_video': True, 'decoded_size': await page.locator('#picture-size').inner_text(),
             'playback': await page.locator('#playback-status').inner_text(),
             'source': await page.locator('#source-status').inner_text(), 'page_errors': errors,
@@ -144,14 +148,17 @@ async def main():
     application = Broadcast('av1-isolated-test')
     server = await application.start('127.0.0.1', 0, directory / 'tls')
     port = server.sockets[0].getsockname()[1]
+    from tests.viewer_fixture import create_room
+    room, token = await create_room(server, f'https://localhost:{port}')
+    application = room['broadcast']
     async with server:
-        publisher = asyncio.create_task(publish(f'wss://localhost:{port}/ingest', directory / 'tls/localhost.crt', frames))
+        publisher = asyncio.create_task(publish(f'wss://localhost:{port}/ingest/{room["id"]}', directory / 'tls/localhost.crt', frames, token))
         try:
             while application.info is None:
                 if publisher.done():
                     publisher.result()
                 await asyncio.sleep(0.01)
-            await exercise(args.browser, f'https://localhost:{port}', directory)
+            await exercise(args.browser, room['watch_url'], directory)
         finally:
             publisher.cancel()
             with contextlib.suppress(asyncio.CancelledError):

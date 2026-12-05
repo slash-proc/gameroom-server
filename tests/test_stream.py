@@ -5,6 +5,9 @@ import ssl
 import tempfile
 import unittest
 import urllib.request
+from aiohttp import ClientSession, TCPConnector
+from tests.viewer_fixture import create_room, PASSWORD
+from urllib.parse import urlsplit, parse_qs
 
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
@@ -58,6 +61,14 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.port = self.server.sockets[0].getsockname()[1]
         self.tls = ssl.create_default_context(cafile=str(Path(self.directory.name) / 'tls/localhost.crt'))
         self.url = f'wss://localhost:{self.port}'
+        self.room, self.relay_token = await create_room(self.server, f'https://localhost:{self.port}')
+        self.viewer_token = parse_qs(urlsplit(self.room['watch_url']).fragment)['token'][0]
+        self.app = self.room['broadcast']
+        async with ClientSession(connector=TCPConnector(ssl=self.tls)) as session:
+            async with session.post(f'https://localhost:{self.port}/api/viewer/{self.room["id"]}',
+                                    headers={'Authorization': f'Bearer {self.viewer_token}'}, json={'password': PASSWORD}) as response:
+                self.assertEqual(response.status, 200)
+                self.cookie = '; '.join(f'{name}={cookie.value}' for name, cookie in response.cookies.items())
         self.clients = []
 
     async def asyncTearDown(self):
@@ -68,8 +79,11 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.directory.cleanup()
 
     async def client(self, path, token=None):
+        path += f'/{self.room["id"]}'
+        headers = {'Authorization': f'Bearer {self.relay_token if token == "test-relay" else token}'} if token else {'Cookie': self.cookie}
         client = await connect(self.url + path, ssl=self.tls, proxy=None,
-                               additional_headers={'Authorization': f'Bearer {token}'} if token else None)
+                               subprotocols=['gameroom', f'token.{self.viewer_token}'] if not token else None,
+                               additional_headers=headers)
         self.clients.append(client)
         return client
 

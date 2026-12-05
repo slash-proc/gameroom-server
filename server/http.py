@@ -13,6 +13,7 @@ from websockets.exceptions import ConnectionClosed
 from .app import MAX_PACKET
 from .certificates import ensure_certificate
 from .control import ControlHub, ApiError
+from .viewers import ViewerAccess
 
 
 class Socket:
@@ -53,6 +54,7 @@ class HttpServer:
         self.broadcast, self.certificates = broadcast, certificates
         directory = Path(os.environ.get("CONTROL_DIRECTORY", str(Path(certificates).parent / "control")))
         self.hub = ControlHub(directory, broadcast.web_root)
+        self.viewer_access = ViewerAccess()
         self.legacy_enabled = os.environ.get("LEGACY_VIEWER_ENABLED", "1").lower() in ("1", "true", "yes")
         broadcast.control = self.hub
         self.websockets = set()
@@ -119,6 +121,30 @@ class HttpServer:
     async def route(self, request):
         path = request.path
         upgrade = request.headers.get("Upgrade", "").lower() == "websocket"
+        if path.startswith("/api/viewer/"):
+            room = self.hub.room(path[len("/api/viewer/"):])
+            role = self.hub.authenticate_viewer(room, self.hub.bearer(request))
+            if request.method == "POST":
+                # JSON plus same-origin requests prevent cross-site login.
+                origin = request.headers.get("Origin")
+                allowed_origins = {self.hub.public_url, f"{request.scheme}://{request.host}"}
+                if origin and origin not in allowed_origins:
+                    raise ApiError(403, "wrong_origin", "Use this server's player page")
+                body = await self.hub.body(request)
+                if not room.get("password_hash"):
+                    raise ApiError(403, "stream_password_not_set", "The stream owner has not set a password")
+                password_hash = room["password_hash"]
+                await self.viewer_access.attempts.verify(request.remote, body.get("password"), password_hash)
+                if room.get("password_hash") != password_hash or room["status"] == "stopped":
+                    raise ApiError(401, "stream_password_changed", "Stream access changed. Try again")
+                response = web.json_response({"authenticated": True}, headers={"Cache-Control": "no-store"})
+                self.viewer_access.grant(response, room)
+                return response
+            if request.method != "GET":
+                raise ApiError(405, "method_not_allowed", "Use GET or POST")
+            return web.json_response({"authenticated": role == "discord" or self.viewer_access.authenticated(request, room),
+                                      "password_configured": bool(room.get("password_hash"))},
+                                     headers={"Cache-Control": "no-store"})
         if path == "/discord/interactions" and self.discord is None:
             raise ApiError(404, "discord_disabled", "Discord integration is not enabled")
         if path.startswith("/api/"):
@@ -142,13 +168,13 @@ class HttpServer:
                 return await self.socket(request, room["broadcast"].ingest)
             offered = request.headers.get("Sec-WebSocket-Protocol", "").split(",")
             supplied = next((value.strip()[6:] for value in offered if value.strip().startswith("token.")), "")
-            self.hub.authenticate_viewer(room, supplied)
+            self.authorize_viewer(request, room, supplied)
             # Keep the previous application name as an alias for already-open
             # players. The token protocol is never selected or reflected.
             return await self.socket(request, room["broadcast"].watch, protocols=("gameroom", "screenroom"))
         if path.startswith("/status/"):
             room = self.hub.room(path[len("/status/"):])
-            self.hub.authenticate_viewer(room, self.hub.bearer(request))
+            self.authorize_viewer(request, room, self.hub.bearer(request))
             return self.response(self.broadcast.response(200, room["broadcast"].status()))
         if path.startswith("/r/"):
             # The fragment secret stays in the browser, including on Discord previews.
@@ -166,9 +192,23 @@ class HttpServer:
                     raise ApiError(401, "relay_token_required", "Relay token required")
                 return await self.socket(request, self.broadcast.ingest)
             if path == "/watch":
-                return await self.socket(request, self.broadcast.watch)
+                raise ApiError(410, "room_required", "Open a password-protected stream link")
             raise ApiError(404, "not_found", "Not found")
+        if path == "/status":
+            raise ApiError(401, "room_required", "Open a stream link")
+        if path == "/health":
+            return web.json_response({"ok": True, "wasm": True}, headers={"Cache-Control": "no-store"})
         return self.static(path, request)
+
+    def authorize_viewer(self, request, room, token):
+        role = self.hub.authenticate_viewer(room, token)
+        if role != "discord":
+            origin = request.headers.get("Origin")
+            allowed_origins = {self.hub.public_url, f"{request.scheme}://{request.host}"}
+            if origin and origin not in allowed_origins:
+                raise ApiError(403, "wrong_origin", "Use this server's player page")
+            if not self.viewer_access.authenticated(request, room):
+                raise ApiError(401, "stream_password_required", "Enter the stream password")
 
     def static(self, path, request):
         if request.method not in ("GET", "HEAD"):

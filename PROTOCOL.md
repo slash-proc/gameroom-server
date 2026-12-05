@@ -26,18 +26,43 @@ messages, including keyboard, mouse, and gamepad messages.
 
 A viewing URL is `/r/<room>#token=<viewing-secret>`. The fragment stays in the
 browser and is not included in the HTTP request. HTMX status polling uses
-`Authorization: Bearer <viewing-secret>` on `/status/<room>`. Stop or relay
+`Authorization: Bearer <viewing-secret>` on `/status/<room>`. Ordinary links also
+require a stream password grant. Stop or relay
 disconnect revokes the room and closes its viewers.
 
-When explicitly enabled, the original compatibility routes `/ingest` and
-`/watch` use a shared `RELAY_TOKEN` for ingest and anonymous watching. They are
-disabled by default in the standalone server Compose configuration.
+The optional compatibility route `/ingest` uses a shared `RELAY_TOKEN`.
+Anonymous `/watch` is disabled regardless of that compatibility setting.
+
+## Viewing passwords
+
+The owner supplies `stream_password` in `hello` and local `start`/`settings`
+actions over the device-authenticated WSS control channel. It is separate from
+codec settings/presets. The server persists a salted scrypt hash per device and
+copies it into new rooms. Empty passwords block ordinary viewing; local starts
+require a password. Discord can still start a stream without one.
+
+`GET /api/viewer/<room>` with the viewing bearer token returns
+`{authenticated,password_configured}`. `POST` to the same endpoint with JSON
+`{password}` checks the password and grants a Secure, HttpOnly, SameSite=Strict
+cookie scoped to that room's identity. Ordinary status and WSS requests require
+both the viewing token and this cookie. Grants expire after 12 hours and become
+invalid after a password change, room stop, disconnect, or server restart.
+Password changes also close existing viewers. Public HTTPS is required.
+
+Discord service API responses return a separate room-specific viewing token
+that bypasses the password. Device state messages always return the ordinary
+password-protected link. The bypass token is never sent to the presenter. A
+Discord link grants viewing to anyone holding it until the room ends.
 
 ## Identity and controls
 
 `POST /api/devices` uses `Authorization: Bearer <ADMIN_TOKEN>` and JSON
 `{"name":"My PC"}`. It returns `{device_id,device_token}`. Setup and bot tokens
 are distinct; neither viewing nor device tokens authorize the bot service API.
+Alternatively, POST JSON `{name,password}` using the server owner's
+`RELAY_ENROLLMENT_PASSWORD`. The existing setup token is also accepted in that
+field. Enrollment passwords are never saved by the presenter; each enrolled
+device reconnects using its own device token.
 
 The relay's first `/control` message is:
 
@@ -51,7 +76,7 @@ Settings use integer pixels, frames per second, and kbps. Codecs are `h264`,
 without replacing a live room.
 
 Local controls are
-`{type:"action",request_id,action,settings?,save_settings?}` where `action` is
+`{type:"action",request_id,action,settings?,save_settings?,stream_password?}` where `action` is
 `start`, `settings`, `stop`, or `link`. The server sends capture commands back as
 `{type:"command",request_id,action,room_id?,settings?,save_settings?}`. The relay
 reports `{type:"result",request_id,ok,error?}`; only a failure matching the latest

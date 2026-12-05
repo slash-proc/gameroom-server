@@ -29,6 +29,7 @@ async def no_horizontal_overflow(page):
 
 
 async def main():
+    from tests.viewer_fixture import create_room, unlock
     directory = Path('/app/build/browser/appearance')
     directory.mkdir(parents=True, exist_ok=True)
     os.environ.update(CONTROL_DIRECTORY=str(directory / 'control'),
@@ -37,6 +38,8 @@ async def main():
     server = await application.start('127.0.0.1', 0, directory / 'tls')
     port = server.sockets[0].getsockname()[1]
     address = f'https://localhost:{port}'
+    room, token = await create_room(server, address)
+    application = room['broadcast']
     errors = []
     colors = {}
     async with server:
@@ -50,7 +53,12 @@ async def main():
             await context.add_init_script(INSTRUMENT)
             page = await context.new_page()
             page.on('pageerror', lambda error: errors.append(str(error)))
-            await page.goto(address, wait_until='networkidle')
+            await page.goto(room['watch_url'], wait_until='networkidle')
+            await page.locator('#stream-password').fill('incorrect')
+            await page.locator('#unlock-stream').click()
+            await page.wait_for_function("document.getElementById('access-status').textContent === 'Incorrect password'")
+            assert await page.locator('#watch-layout').is_hidden()
+            await unlock(page)
             assert await page.locator('html').get_attribute('data-theme') == 'theater'
             assert await page.locator('#theme-select').input_value() == 'theater'
             assert await page.locator('#theater-mode').get_attribute('aria-pressed') == 'false'
@@ -94,7 +102,7 @@ async def main():
             await page.locator('#theater-mode').click()
 
             # Appearance changes must not reconnect media or reset audio.
-            publisher = asyncio.create_task(publish(f'wss://localhost:{port}/ingest', directory / 'tls/localhost.crt'))
+            publisher = asyncio.create_task(publish(f'wss://localhost:{port}/ingest/{room["id"]}', directory / 'tls/localhost.crt', token))
             try:
                 async with asyncio.timeout(10):
                     while application.info is None:
@@ -142,17 +150,25 @@ async def main():
             })()""")
             blocked_page = await blocked.new_page()
             blocked_page.on('pageerror', lambda error: errors.append(str(error)))
-            await blocked_page.goto(address, wait_until='networkidle')
+            await blocked_page.goto(room['watch_url'], wait_until='networkidle')
+            await unlock(blocked_page)
             await blocked_page.locator('#theme-select').select_option('light')
             assert await blocked_page.locator('html').get_attribute('data-theme') == 'light'
             await blocked_page.locator('#theater-mode').click()
             assert await blocked_page.locator('html').get_attribute('data-layout') == 'wide'
+            discord_context = await browser.new_context(ignore_https_errors=True)
+            discord_page = await discord_context.new_page()
+            await discord_page.goto(room['discord_watch_url'], wait_until='networkidle')
+            await discord_page.locator('#watch-layout').wait_for(state='visible')
+            assert await discord_page.locator('#password-form').is_hidden()
+            await discord_page.wait_for_function("document.getElementById('source-status').textContent.includes('Viewers')")
             assert not errors, errors
             result = {'themes': list(colors), 'body_colors': colors,
                       'desktop_and_mobile_overflow': False, 'preferences_persist': True,
                       'invalid_preferences_fallback': True, 'denied_storage_usable': True,
                       'keyboard_theme_selection': True, 'wide_layout_expands_player': True,
                       'live_video_and_audio_continue': True, 'same_media_websocket': True,
+                      'password_prompt': True, 'wrong_password_rejected': True, 'discord_bypass': True,
                       'page_errors': errors}
             (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
             print(json.dumps(result, indent=2), flush=True)

@@ -3,13 +3,58 @@ import { MediaCore } from '/core.js';
 const $ = id => document.getElementById(id);
 const room = location.pathname.match(/^\/r\/([A-Za-z0-9_-]+)$/)?.[1];
 const viewerToken = new URLSearchParams(location.hash.slice(1)).get('token') || '';
+let viewerAuthorized = false;
 // Link secrets stay in the fragment and WebSocket subprotocol: they never enter
 // HTTP request URLs, access logs, or Discord's link preview requests.
-if (room) {
-  document.addEventListener('htmx:configRequest', event => {
-    if (event.detail.path === `/status/${room}`) event.detail.headers.Authorization = `Bearer ${viewerToken}`;
-  });
+document.addEventListener('htmx:config:request', event => {
+  if (!viewerAuthorized) { event.preventDefault(); return; }
+  const request = event.detail.ctx.request;
+  if (new URL(request.action, location.href).pathname === `/status/${room}`) request.headers.Authorization = `Bearer ${viewerToken}`;
+});
+document.addEventListener('htmx:before:response', event => {
+  if ([401, 404].includes(event.detail.ctx.response.status)) {
+    event.preventDefault();
+    checkViewerAccess();
+  }
+});
+
+async function checkViewerAccess() {
+  try {
+    if (!room || !viewerToken) throw new Error('Open a stream link');
+    const response = await fetch(`/api/viewer/${room}`, { headers: { Authorization: `Bearer ${viewerToken}` } });
+    const access = await response.json();
+    if (!response.ok) throw new Error(access.message || 'Stream unavailable');
+    viewerAuthorized = access.authenticated;
+    $('viewer-access').hidden = viewerAuthorized;
+    $('watch-layout').hidden = !viewerAuthorized;
+    $('password-form').hidden = viewerAuthorized || !access.password_configured;
+    $('access-status').textContent = access.password_configured ? '' : 'The stream owner has not set a password';
+    if (viewerAuthorized) window.htmx?.trigger('#source-status', 'refresh');
+  } catch (error) {
+    viewerAuthorized = false;
+    $('viewer-access').hidden = false;
+    $('watch-layout').hidden = true;
+    $('password-form').hidden = true;
+    $('access-status').textContent = error.message;
+  }
+  return viewerAuthorized;
 }
+
+$('password-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  $('unlock-stream').disabled = true;
+  try {
+    const response = await fetch(`/api/viewer/${room}`, { method: 'POST',
+      headers: { Authorization: `Bearer ${viewerToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: $('stream-password').value }) });
+    $('stream-password').value = '';
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message || 'Access denied');
+    await checkViewerAccess();
+  } catch (error) { $('access-status').textContent = error.message; }
+  finally { $('unlock-stream').disabled = false; }
+});
+checkViewerAccess();
 const canvas = $('video');
 const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
 let core, socket, video, audio, audioContext, volumeGain, source;
@@ -193,6 +238,7 @@ function configureAudio() {
 }
 
 async function watch() {
+  if (!await checkViewerAccess()) return;
   if (!window.isSecureContext || !window.VideoDecoder || !window.AudioDecoder) {
     showError(new Error('Secure connection and browser video/audio decoding required'));
     return;
@@ -258,6 +304,7 @@ async function watch() {
     socket.onclose = event => {
       if (current !== generation) return;
       stop();
+      checkViewerAccess();
       if (event.code === 1013) showError(new Error('Connection stalled'));
     };
   } catch (error) { stop(); showError(error); }

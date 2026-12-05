@@ -71,6 +71,7 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         await self.message(client, "connected")
         await client.send(json.dumps({"type": "hello", "device_id": device["device_id"], "settings": QUALITY,
                                       "saved": saved, "allow_discord": allow,
+                                      "stream_password": "owner-test-password",
                                       "presets": [{"name": "Desktop", "settings": QUALITY}] if presets is None else presets}))
         self.assertEqual((await self.message(client, "state"))["status"], "connected")
         return device, client

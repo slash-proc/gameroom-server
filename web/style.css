@@ -113,6 +113,12 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .stream-facts dt { color: var(--muted); }
 .stream-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .error { color: var(--error-text); background: var(--error-bg); border: 1px solid var(--error-line); border-radius: 8px; padding: 13px 16px; font-size: 12px; line-height: 1.6; }
+.access-card { max-width: 380px; margin: 60px auto; padding: 28px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
+.access-card h1 { margin: 0 0 24px; font-size: 20px; font-weight: 550; }
+.access-card form { display: grid; gap: 14px; }
+.access-card label, .access-card p { font-size: 13px; }
+.access-card input { width: 100%; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 7px; color: var(--text); background: var(--page); }
+.access-card p { color: var(--muted); margin-bottom: 0; }
 .screen:fullscreen { width: 100%; height: 100%; aspect-ratio: auto; background: #000; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 :root[data-layout="wide"] .watch-layout { grid-template-columns: minmax(0, 1fr); }

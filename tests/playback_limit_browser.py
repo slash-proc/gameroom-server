@@ -55,10 +55,10 @@ window.WebSocket = class extends NativeWebSocket {
 """
 
 
-async def publish(uri, certificate):
+async def publish(uri, certificate, token='fps-browser-test'):
     tls = ssl.create_default_context(cafile=str(certificate))
     async with connect(uri, ssl=tls, proxy=None, compression=None,
-                       additional_headers={'Authorization': 'Bearer fps-browser-test'}) as socket:
+                       additional_headers={'Authorization': f'Bearer {token}'}) as socket:
         await socket.send(source_info('Playback limit validation', 320, 180, 60))
         async for record in demo_packets(320, 180, 60):
             await socket.send(record)
@@ -77,15 +77,18 @@ async def measure(pages, seconds=3):
 
 
 async def main():
+    from tests.viewer_fixture import create_room, unlock
     directory = Path('/app/build/browser/playback-limit')
     directory.mkdir(parents=True, exist_ok=True)
     os.environ.update(CONTROL_DIRECTORY=str(directory / 'control'), LEGACY_VIEWER_ENABLED='1', DISCORD_ENABLED='false')
     application = Broadcast('fps-browser-test')
     server = await application.start('127.0.0.1', 0, directory / 'tls')
     port = server.sockets[0].getsockname()[1]
+    room, token = await create_room(server, f'https://localhost:{port}')
+    application = room['broadcast']
     errors = []
     async with server:
-        publisher = asyncio.create_task(publish(f'wss://localhost:{port}/ingest', directory / 'tls/localhost.crt'))
+        publisher = asyncio.create_task(publish(f'wss://localhost:{port}/ingest/{room["id"]}', directory / 'tls/localhost.crt', token))
         try:
             while application.info is None:
                 if publisher.done():
@@ -100,7 +103,8 @@ async def main():
                     await context.add_init_script(INSTRUMENT)
                     page = await context.new_page()
                     page.on('pageerror', lambda error: errors.append(str(error)))
-                    await page.goto(f'https://localhost:{port}', wait_until='networkidle')
+                    await page.goto(room['watch_url'], wait_until='networkidle')
+                    await unlock(page)
                     pages.append(page)
                 await pages[0].locator('#playback-fps').select_option('30')
                 for page in pages:
