@@ -54,6 +54,58 @@ HTTPS / WSS clients → your Ingress controller → ClusterIP Service → server
    control service directly. You can have your existing certificate automation
    manage `gameroom-tls` instead of creating it manually.
 
+## Convert existing environment files
+
+`env-to-secrets.sh` writes the server Secret and, when an application ID and
+public key are supplied, the Discord Secret. It requires Bash and awk.
+From the server repository root:
+
+```sh
+./deploy/kubernetes/env-to-secrets.sh \
+  --output deploy/kubernetes/secrets.yaml \
+  .env discord/.env data/control/bootstrap.env
+```
+
+Pass the files that exist in your installation. Later files override earlier
+ones; placing `bootstrap.env` last preserves the server's generated tokens.
+`ADMIN_TOKEN` is required. `BOT_CONTROL_TOKEN` is optional. The Discord
+application ID and public key must either both be present or both be absent.
+Other variables, including `DISCORD_BOT_TOKEN`, are omitted.
+
+For the existing parent workspace test setup, run from that workspace root:
+
+```sh
+./gameroom-server/deploy/kubernetes/env-to-secrets.sh \
+  --output gameroom-server/deploy/kubernetes/secrets.yaml \
+  .env gameroom-server/discord/.env data/control/bootstrap.env
+```
+
+The output uses namespace `gameroom`; `--namespace NAME` overrides it. The
+converter accepts single-line assignments, optional `export`, comments, CRLF,
+and single/double quotes. Double quotes support `\\`, `\"`, `\n`, `\r`, and `\t`.
+Values are literal: variable interpolation, command substitution, and shell
+execution are not performed. Multiline assignments are not supported.
+
+The file is written atomically with mode 0600. It is not printed or applied.
+`secrets.yaml` is ignored by Git and is not included in the kustomizations.
+After creating the namespace, apply it explicitly:
+
+```sh
+kubectl apply -f deploy/kubernetes/secrets.yaml
+```
+
+Set `PUBLIC_URL` and `DISCORD_ENABLED` in the manifests separately. Secrets do
+not include the device database: copy the existing `control/` directory to the
+PVC to retain enrolled devices, saved settings, and Discord ownership links.
+Sunshine pairing remains on the presenter machine.
+
+Converter checks use fake credentials in the server test suite:
+
+```sh
+docker compose --profile test run --build --no-deps --rm tests \
+  python -m unittest tests.test_env_to_secrets -v
+```
+
 ## Render and deploy
 
 From this directory:

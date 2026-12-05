@@ -2,3 +2,5 @@
 *.pem
 *.key
 rendered*.yaml
+secrets.yaml
+.gameroom-secrets.*

@@ -30,6 +30,7 @@ CMD ["python", "-m", "server.app"]
 FROM runtime AS tests
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY tests ./tests
+COPY deploy/kubernetes/env-to-secrets.sh ./deploy/kubernetes/env-to-secrets.sh
 CMD ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]
 
 FROM tests AS browser
