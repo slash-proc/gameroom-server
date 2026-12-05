@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-server-${{ github.ref }}
+  group: release-server
   cancel-in-progress: false
 
 jobs:
@@ -18,8 +18,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
+      major: ${{ steps.version.outputs.major }}
+      minor: ${{ steps.version.outputs.minor }}
       created: ${{ steps.version.outputs.created }}
     steps:
       - name: Require stable vX.Y.Z SemVer
@@ -33,9 +34,11 @@ jobs:
             echo '::error::Release tags must be vX.Y.Z without leading zeros, prerelease identifiers, or build metadata.'
             exit 1
           fi
+          version="${RELEASE_TAG#v}"
           {
-            printf 'tag=%s\n' "$RELEASE_TAG"
-            printf 'version=%s\n' "${RELEASE_TAG#v}"
+            printf 'version=%s\n' "$version"
+            printf 'major=%s\n' "${version%%.*}"
+            printf 'minor=%s\n' "${version%.*}"
             printf 'created=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } >> "$GITHUB_OUTPUT"
 
@@ -103,7 +106,11 @@ jobs:
           target: runtime
           platforms: linux/amd64
           push: true
-          tags: ${{ env.DOCKERHUB_USERNAME }}/gameroom:${{ needs.version.outputs.tag }}
+          tags: |
+            ${{ env.DOCKERHUB_USERNAME }}/gameroom:${{ needs.version.outputs.major }}
+            ${{ env.DOCKERHUB_USERNAME }}/gameroom:${{ needs.version.outputs.minor }}
+            ${{ env.DOCKERHUB_USERNAME }}/gameroom:${{ needs.version.outputs.version }}
+            ${{ env.DOCKERHUB_USERNAME }}/gameroom:latest
           labels: |
             org.opencontainers.image.title=Gameroom server
             org.opencontainers.image.description=Sunshine relay control, WASM media processing, and read-only WSS fanout
@@ -121,11 +128,15 @@ jobs:
         shell: bash
         env:
           IMAGE_NAME: ${{ env.DOCKERHUB_USERNAME }}/gameroom
-          IMAGE_TAG: ${{ needs.version.outputs.tag }}
+          IMAGE_VERSION: ${{ needs.version.outputs.version }}
+          IMAGE_MAJOR: ${{ needs.version.outputs.major }}
+          IMAGE_MINOR: ${{ needs.version.outputs.minor }}
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         run: |
           {
             printf '### Server image\n\n'
-            printf '<code>%s:%s</code>\n\n' "$IMAGE_NAME" "$IMAGE_TAG"
+            for tag in "$IMAGE_MAJOR" "$IMAGE_MINOR" "$IMAGE_VERSION" latest; do
+              printf '<code>%s:%s</code>\n\n' "$IMAGE_NAME" "$tag"
+            done
             printf 'Immutable deployment reference: <code>%s@%s</code>\n' "$IMAGE_NAME" "$IMAGE_DIGEST"
           } >> "$GITHUB_STEP_SUMMARY"

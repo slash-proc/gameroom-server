@@ -18,7 +18,8 @@ HTTPS / WSS clients → your Ingress controller → ClusterIP Service → server
    `base/deployment.yaml` with your Docker Hub username and released tag or
    digest. Kubernetes does not expand environment variables in image fields. The
    [tag-triggered workflow](../../.github/workflows/release-server.yml)
-   publishes `<DOCKERHUB_USERNAME>/gameroom:vX.Y.Z` to Docker Hub; its Actions summary
+   publishes `<DOCKERHUB_USERNAME>/gameroom:X.Y.Z` to Docker Hub, with moving
+   `X`, `X.Y`, and `latest` aliases; its Actions summary
    also records the immutable image digest. Use that image or digest directly.
    For a manual build instead, run from the `gameroom-server` directory.
    Set `DOCKERHUB_USERNAME` in your shell to your Docker Hub username first:
@@ -155,7 +156,7 @@ and requires enrolling clients with that server.
 
 ## Enable Discord in the same pod
 
-The same `<DOCKERHUB_USERNAME>/gameroom:vX.Y.Z` image supports both modes. Keep the image
+The same `<DOCKERHUB_USERNAME>/gameroom:X.Y.Z` image supports both modes. Keep the image
 configured in `base/deployment.yaml`; the Discord overlay does not replace it.
 Create the `gameroom-discord` Secret with `DISCORD_APPLICATION_ID` and
 `DISCORD_PUBLIC_KEY`; `discord-secret.example.yaml` shows its shape. These values

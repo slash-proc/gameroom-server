@@ -124,7 +124,7 @@ root is below. Set `DOCKERHUB_USERNAME` in your shell to your Docker Hub usernam
 before running manual image commands.
 
 ```sh
-docker build --target runtime -t "${DOCKERHUB_USERNAME}/gameroom:vX.Y.Z" .
+docker build --target runtime -t "${DOCKERHUB_USERNAME}/gameroom:X.Y.Z" .
 ```
 
 Changes that break the contract require a new protocol version and a
@@ -203,11 +203,14 @@ image. Compose manages the project's build/test environment and server stack;
 routine image and registry commands use the Docker CLI.
 
 The repository-root [server release workflow](.github/workflows/release-server.yml)
-runs when a stable `vX.Y.Z` Git tag is pushed. For example, `v1.2.3` publishes
-one Linux amd64 image to Docker Hub:
+runs when a stable `vX.Y.Z` Git tag is pushed. For example, `v0.1.2` publishes
+one Linux amd64 image to Docker Hub under four tags:
 
 ```text
-<DOCKERHUB_USERNAME>/gameroom:v1.2.3
+<DOCKERHUB_USERNAME>/gameroom:0
+<DOCKERHUB_USERNAME>/gameroom:0.1
+<DOCKERHUB_USERNAME>/gameroom:0.1.2
+<DOCKERHUB_USERNAME>/gameroom:latest
 ```
 
 The image contains the server, player, WASM, and Discord package. Set
@@ -236,7 +239,9 @@ configure an image-pull secret for Kubernetes.
 
 Image labels record the SemVer, source revision, and license. BuildKit emits
 provenance and an SBOM, and the Actions summary records each image's digest.
-Use the digest in production manifests for an immutable deployment. Release
-tags should never be moved; no `latest` or moving major/minor image aliases are
-published. These workflows build artifacts without deploying to a cluster.
+Use the digest in production manifests for an immutable deployment.
+Git tags and full-version image tags should never be moved. The major, minor,
+and `latest` aliases update whenever a release is published, matching gwemu's
+tag pattern. Release runs are serialized to avoid concurrent alias updates.
+These workflows build artifacts without deploying to a cluster.
 ARM64 images are not part of this first release pipeline.
