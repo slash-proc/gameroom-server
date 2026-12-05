@@ -113,7 +113,7 @@ function header(name) {
   if (line !~ /^[A-Za-z_][A-Za-z0-9_]*[ \t]*=/) error("Expected KEY=VALUE assignment")
   equals = index(line, "=")
   key = trim(substr(line, 1, equals - 1))
-  if (key == "ADMIN_TOKEN" || key == "BOT_CONTROL_TOKEN" || key == "RELAY_ENROLLMENT_PASSWORD" || key == "DISCORD_APPLICATION_ID" || key == "DISCORD_PUBLIC_KEY") {
+  if (key == "ADMIN_TOKEN" || key == "BOT_CONTROL_TOKEN" || key == "DISCORD_APPLICATION_ID" || key == "DISCORD_PUBLIC_KEY" || key == "DISCORD_GUILD_ID") {
     values[key] = parse_value(substr(line, equals + 1))
   }
 }
@@ -126,15 +126,16 @@ END {
   if (application != "" && (application !~ /^[0-9]+$/ || length(public_key) != 64 || public_key !~ /^[A-Fa-f0-9]+$/)) {
     error("Invalid Discord application ID or public key")
   }
+  if (values["DISCORD_GUILD_ID"] != "" && (application == "" || values["DISCORD_GUILD_ID"] !~ /^[0-9]+$/)) error("Discord enrollment requires an application ID, public key, and valid guild ID")
   header("gameroom-server-secrets")
   print "  ADMIN_TOKEN: " yaml_string(values["ADMIN_TOKEN"])
-  if (values["RELAY_ENROLLMENT_PASSWORD"] != "") print "  RELAY_ENROLLMENT_PASSWORD: " yaml_string(values["RELAY_ENROLLMENT_PASSWORD"])
   if (values["BOT_CONTROL_TOKEN"] != "") print "  BOT_CONTROL_TOKEN: " yaml_string(values["BOT_CONTROL_TOKEN"])
   if (application != "") {
     print "---"
     header("gameroom-discord")
     print "  DISCORD_APPLICATION_ID: " yaml_string(application)
     print "  DISCORD_PUBLIC_KEY: " yaml_string(public_key)
+    if (values["DISCORD_GUILD_ID"] != "") print "  DISCORD_GUILD_ID: " yaml_string(values["DISCORD_GUILD_ID"])
   }
 }
 ' "${inputs[@]}" > "$temporary"

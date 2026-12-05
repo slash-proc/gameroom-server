@@ -43,6 +43,7 @@ class GameroomBot:
         self.pause, self.now = pause, now
         self.api_handler = api_handler
         self.sessions, self.recent, self.jobs = {}, {}, set()
+        self.enrolling = set()
 
     def cleanup(self):
         now = self.now()
@@ -101,32 +102,38 @@ class GameroomBot:
 
     def setup_card(self, identifier, session):
         settings = session.settings
-        return {"content": "", "embeds": [{"color": COLOR, "title": "Your screen, ready to share",
-            "description": "Choose a stream profile, then go live. Your friends get a read-only player.",
+        return {"content": "", "embeds": [{"color": COLOR, "title": "Stream settings",
             "fields": [
-                {"name": "Picture", "value": f'**{settings["width"]} × {settings["height"]}** · {settings["fps"]} fps', "inline": True},
-                {"name": "Quality", "value": f'**{settings["bitrate"] / 1000:g} Mbps** · {settings["codec"].upper()}', "inline": True},
-                {"name": "Next time", "value": "Settings will be saved. `/stream` will start immediately." if session.save else "You will choose settings again.", "inline": False}],
-            "footer": {"text": "GAMEROOM · Private controls / shared experience"}}],
+                {"name": "Resolution", "value": f'{settings["width"]} × {settings["height"]}', "inline": True},
+                {"name": "Frame rate", "value": f'{settings["fps"]} fps', "inline": True},
+                {"name": "Bitrate", "value": f'{settings["bitrate"] / 1000:g} Mbps', "inline": True},
+                {"name": "Codec", "value": settings["codec"].upper(), "inline": True},
+                {"name": "Save settings", "value": "Yes" if session.save else "No", "inline": True}]}],
             "components": [{"type": 1, "components": [button("Configure", f"configure:{identifier}"),
                 button("✓ Save settings" if session.save else "Save settings", f"save:{identifier}", 1 if session.save else 2),
-                button("Go live", f"start:{identifier}", 3)]}]}
+                button("Start stream", f"start:{identifier}", 3)]}]}
 
     def modal(self, identifier, session):
         def field(name, label, value):
             return {"type": 1, "components": [{"type": 4, "custom_id": name, "label": label, "style": 1,
                                                "value": value, "required": True, "max_length": 40}]}
         settings = session.settings
-        return {"type": 9, "data": {"custom_id": f"options:{identifier}", "title": "Shape your stream", "components": [
+        return {"type": 9, "data": {"custom_id": f"options:{identifier}", "title": "Stream settings", "components": [
             field("resolution", "Resolution (width x height)", f'{settings["width"]}x{settings["height"]}'),
             field("fps", "Frames per second (1–240)", str(settings["fps"])),
             field("bitrate", "Bitrate in Mbps (1–300)", f'{settings["bitrate"] / 1000:g}'),
             field("codec", "Codec: AV1, HEVC, or H264", settings["codec"].upper())]}}
 
     async def start(self, interaction, owner, options=None):
+        if owner in self.enrolling:
+            await self.discord(interaction, {"content": "Enrollment is in progress. Enter the token from the previous command in Gameroom, then connect."})
+            return
+        self.enrolling.add(owner)
         try:
-            response = await self.api("/api/discord/stream", {"user_id": owner, **(options or {})})
+            guild = {"guild_id": interaction["guild_id"]} if interaction.get("guild_id") else {}
+            response = await self.api("/api/discord/stream", {"user_id": owner, **guild, **(options or {})})
         except ApiError as error:
+            self.enrolling.discard(owner)
             if error.status == 409 and error.body.get("error") == "settings_required":
                 identifier = secrets.token_hex(16)
                 suggested = error.body.get("settings")
@@ -135,10 +142,33 @@ class GameroomBot:
                 await self.discord(interaction, self.setup_card(identifier, session))
                 return
             raise
+        except BaseException:
+            self.enrolling.discard(owner)
+            raise
+        if response.get("status") == "enrollment_required":
+            try:
+                address = response.get("server_url") or self.server
+                await self.discord(interaction, {"content": f'Presenter enrollment\nServer: {address}\nEnrollment token:\n```\n{response["enrollment_token"]}\n```\nOne use. Expires <t:{response["expires_at"]}:R>. Enter it in Gameroom, enroll, then connect. Stream setup will continue automatically.',
+                                                  "components": [], "embeds": []})
+                async with asyncio.timeout(300):
+                    for _ in range(300):
+                        state = await self.api("/api/discord/enrollment-status", {"user_id": owner, "guild_id": interaction.get("guild_id")})
+                        if state.get("connected"):
+                            self.enrolling.discard(owner)
+                            await self.start(interaction, owner, options)
+                            return
+                        await self.pause(1)
+                await self.discord(interaction, {"content": "Presenter not connected. Connect it, then run `/startstream`."})
+            except TimeoutError:
+                await self.discord(interaction, {"content": "Presenter not connected. Connect it, then run `/startstream`."})
+            finally:
+                self.enrolling.discard(owner)
+            return
+        self.enrolling.discard(owner)
         room = response.get("room_id")
         if not isinstance(room, str) or not room:
             raise RuntimeError("The server did not return a stream room.")
-        await self.discord(interaction, {"content": "Starting your relay… I’ll post the watch link when the first video frame arrives.", "components": [], "embeds": []})
+        await self.discord(interaction, {"content": "Stream starting", "components": [], "embeds": []})
         try:
             async with asyncio.timeout(60):
                 for _ in range(60):
@@ -149,10 +179,9 @@ class GameroomBot:
                         if parsed.scheme != "https" or not parsed.hostname:
                             raise RuntimeError("The server returned a watch link without HTTPS.")
                         await self.discord(interaction, {"content": "The stream is live.", "embeds": [{"color": COLOR,
-                            "title": "A front-row seat", "description": f"[Open the player]({link})\nAnyone with this link can watch until the stream ends.",
-                            "footer": {"text": "GAMEROOM · Read-only viewing"}}],
+                            "title": "Gameroom stream", "description": f"[Open player]({link})\nAnyone with this link can watch until the stream ends."}],
                             "components": [{"type": 1, "components": [{"type": 2, "style": 5, "label": "Watch stream", "url": link}]}]}, followup=True)
-                        await self.discord(interaction, {"content": "You’re live. The watch link is in this chat. Use `/stopstream` to end the stream and revoke it.", "components": [], "embeds": []})
+                        await self.discord(interaction, {"content": "Stream live. Use `/stopstream` to stop.", "components": [], "embeds": []})
                         return
                     if state.get("status") in ("error", "stopped", "offline"):
                         raise RuntimeError(str(state.get("error") or "The relay stopped before video arrived."))
@@ -182,7 +211,7 @@ class GameroomBot:
         if interaction.get("type") == 2:
             def value(name):
                 return next((option.get("value") for option in data.get("options", []) if option.get("name") == name), None)
-            if data.get("name") == "stream":
+            if data.get("name") in ("stream", "startstream"):
                 preset = value("preset")
                 if preset is not None and (not isinstance(preset, str) or len(preset) > 100):
                     return ephemeral("Choose a preset name from your Gameroom client.")
@@ -193,12 +222,12 @@ class GameroomBot:
                     return ephemeral("Enter the one-time link code from your Gameroom client.")
                 async def link():
                     await self.api("/api/discord/link", {"user_id": owner, "code": code})
-                    await self.discord(interaction, {"content": "Your relay is linked. Run `/stream` whenever you’re ready."})
+                    await self.discord(interaction, {"content": "Presenter linked. Use `/startstream` to start."})
                 self.background(interaction, link)
             elif data.get("name") == "stopstream":
                 async def stop():
                     await self.api("/api/discord/stop", {"user_id": owner})
-                    await self.discord(interaction, {"content": "Stream stopped. The watch link has been revoked."})
+                    await self.discord(interaction, {"content": "Stream stopped. Viewing link revoked."})
                 self.background(interaction, stop)
             else:
                 return ephemeral("Unknown command.")

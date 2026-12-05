@@ -53,21 +53,20 @@ class ControlHub:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.database = self.directory / "devices.json"
         self.devices = json.loads(self.database.read_text()) if self.database.exists() else {}
+        self.enrollment_database = self.directory / "enrollments.json"
+        self.enrollments = json.loads(self.enrollment_database.read_text()) if self.enrollment_database.exists() else {}
         self.rooms, self.codes = {}, {}
         bootstrap_path = self.directory / "bootstrap.env"
         stored = dict(line.split("=", 1) for line in bootstrap_path.read_text().splitlines() if "=" in line) if bootstrap_path.exists() else {}
         self.admin_token = os.environ.get("ADMIN_TOKEN") or stored.get("ADMIN_TOKEN") or secrets.token_urlsafe(32)
         self.bot_token = os.environ.get("BOT_CONTROL_TOKEN") or stored.get("BOT_CONTROL_TOKEN") or secrets.token_urlsafe(32)
-        enrollment_password = os.environ.get("RELAY_ENROLLMENT_PASSWORD") or stored.get("RELAY_ENROLLMENT_PASSWORD") or secrets.token_urlsafe(24)
-        if "\n" in enrollment_password or "\r" in enrollment_password:
-            raise ValueError("RELAY_ENROLLMENT_PASSWORD must be a single line")
-        from .viewers import password_digest, PasswordAttempts
-        self.enrollment_hash = password_digest(enrollment_password)
-        self.enrollment_attempts = PasswordAttempts()
-        self.write_private(bootstrap_path, f"ADMIN_TOKEN={self.admin_token}\nBOT_CONTROL_TOKEN={self.bot_token}\nRELAY_ENROLLMENT_PASSWORD={enrollment_password}\n")
+        self.write_private(bootstrap_path, f"ADMIN_TOKEN={self.admin_token}\nBOT_CONTROL_TOKEN={self.bot_token}\n")
         self.public_url = os.environ.get("PUBLIC_URL", "").rstrip("/")
         if self.public_url and (urlsplit(self.public_url).scheme != "https" or urlsplit(self.public_url).path not in ("", "/")):
             raise ValueError("PUBLIC_URL must be an HTTPS origin")
+        self.discord_guild_id = os.environ.get("DISCORD_GUILD_ID", "")
+        if self.discord_guild_id and (not self.discord_guild_id.isascii() or not self.discord_guild_id.isdigit() or len(self.discord_guild_id) > 32):
+            raise ValueError("DISCORD_GUILD_ID must be a Discord server ID")
 
     @staticmethod
     def write_private(path, value):
@@ -94,9 +93,89 @@ class ControlHub:
     def authenticate_device(self, request):
         hashed = digest(self.bearer(request))
         for device in self.devices.values():
-            if hmac.compare_digest(hashed, device["token_hash"]):
+            if not device.get("revoked") and hmac.compare_digest(hashed, device["token_hash"]):
                 return device
         raise ApiError(401, "unauthorized", "A valid relay token is required")
+
+    def persist_enrollments(self):
+        self.write_private(self.enrollment_database, json.dumps(self.enrollments, indent=2))
+
+    def issue_enrollment(self, name, expires_in=86400):
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
+            raise ApiError(400, "invalid_name", "Name this presenter (up to 80 characters)")
+        if type(expires_in) is not int or not 300 <= expires_in <= 604800:
+            raise ApiError(400, "invalid_expiry", "Expiry must be between five minutes and seven days")
+        now = int(time.time())
+        self.enrollments = {key: record for key, record in self.enrollments.items()
+                            if record["expires_at"] > now - 7 * 86400}
+        if len(self.enrollments) >= 1000:
+            raise ApiError(409, "enrollment_limit", "Enrollment limit reached")
+        identifier, token = secrets.token_hex(16), secrets.token_urlsafe(32)
+        record = {"id": identifier, "name": name.strip(), "created_at": now,
+                  "expires_at": now + expires_in, "token_hash": digest(token)}
+        self.enrollments[identifier] = record
+        self.persist_enrollments()
+        return {key: value for key, value in record.items() if key != "token_hash"} | {"enrollment_token": token}
+
+    def enroll(self, token):
+        if not isinstance(token, str) or not 1 <= len(token) <= 256:
+            raise ApiError(401, "invalid_enrollment", "Enrollment token is invalid, expired, or already used")
+        try:
+            hashed = digest(token)
+        except UnicodeEncodeError:
+            raise ApiError(401, "invalid_enrollment", "Enrollment token is invalid, expired, or already used")
+        record = next((item for item in self.enrollments.values()
+                       if hmac.compare_digest(hashed, item["token_hash"])), None)
+        if not record or record.get("used_at") or record.get("revoked_at") or record["expires_at"] <= time.time():
+            raise ApiError(401, "invalid_enrollment", "Enrollment token is invalid, expired, or already used")
+        device_id, device_token = secrets.token_hex(16), secrets.token_urlsafe(32)
+        # Consume before issuing credentials. There is no await in this exchange;
+        # concurrent requests cannot redeem the same invitation twice.
+        record.update(used_at=int(time.time()), device_id=device_id)
+        self.persist_enrollments()
+        self.devices[device_id] = {"id": device_id, "name": record["name"], "token_hash": digest(device_token),
+                                   "allow_discord": True, "presets": []}
+        if record.get("discord_user_id"):
+            user_id = record["discord_user_id"]
+            for other in self.devices.values():
+                if other.get("discord_user_id") == user_id:
+                    other.pop("discord_user_id")
+            self.devices[device_id]["discord_user_id"] = user_id
+        self.persist()
+        return {"device_id": device_id, "device_token": device_token}
+
+    async def revoke_device(self, device_id):
+        device = self.devices.get(device_id)
+        if not device:
+            raise ApiError(404, "device_not_found", "Presenter not found")
+        device["revoked"] = True
+        await self.stop(device, send_command=False)
+        if device.get("socket"):
+            await device["socket"].close(1008, "Presenter access revoked")
+        self.codes = {key: value for key, value in self.codes.items() if value["device_id"] != device_id}
+        self.devices.pop(device_id, None)
+        self.persist()
+
+    def discord_enrollment(self, user_id, guild_id):
+        self.require_enrollment_guild(guild_id)
+        if not self.public_url:
+            raise ApiError(503, "public_url_required", "Set PUBLIC_URL before enabling Discord presenter enrollment")
+        if not isinstance(user_id, str) or not user_id.isascii() or not user_id.isdigit() or len(user_id) > 32:
+            raise ApiError(400, "invalid_user", "Expected a Discord user ID")
+        for record in self.enrollments.values():
+            if record.get("discord_user_id") == user_id and not record.get("used_at"):
+                record["revoked_at"] = int(time.time())
+        invitation = self.issue_enrollment(f"Discord {user_id}", 600)
+        self.enrollments[invitation["id"]].update(discord_user_id=user_id, discord_guild_id=guild_id)
+        self.persist_enrollments()
+        return {"status": "enrollment_required", "enrollment_token": invitation["enrollment_token"],
+                "expires_at": invitation["expires_at"], "server_url": self.public_url}
+
+    def require_enrollment_guild(self, guild_id):
+        if not self.discord_guild_id:
+            raise ApiError(403, "discord_enrollment_disabled", "Set DISCORD_GUILD_ID to enable Discord presenter enrollment")
+        if guild_id != self.discord_guild_id:
+            raise ApiError(403, "wrong_guild", "Use the configured Discord server to enroll a presenter")
 
     @staticmethod
     def authenticate_viewer(room, token):
@@ -216,18 +295,10 @@ class ControlHub:
             if request.method != "POST":
                 raise ApiError(405, "method_not_allowed", "Use POST")
             body = await self.body(request)
-            supplied = body.get("password")
-            setup = hmac.compare_digest(digest(self.bearer(request)), digest(self.admin_token))
-            setup = setup or (isinstance(supplied, str) and hmac.compare_digest(digest(supplied), digest(self.admin_token)))
-            if not setup:
-                await self.enrollment_attempts.verify(request.remote, body.get("password"), self.enrollment_hash)
-            name = body.get("name", "My PC")
-            if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
-                raise ApiError(400, "invalid_name", "Name this relay (up to 80 characters)")
-            device_id, token = secrets.token_hex(16), secrets.token_urlsafe(32)
-            self.devices[device_id] = {"id": device_id, "name": name.strip(), "token_hash": digest(token), "allow_discord": True, "presets": []}
-            self.persist()
-            return web.json_response({"device_id": device_id, "device_token": token}, status=201, headers={"Cache-Control": "no-store"})
+            # The password alias only transports dynamically issued tokens for
+            # existing presenters. No server-wide password or admin fallback.
+            result = self.enroll(body.get("enrollment_token", body.get("password")))
+            return web.json_response(result, status=201, headers={"Cache-Control": "no-store"})
         self.require_role(request, self.bot_token)
         if path.startswith("/api/rooms/"):
             if request.method != "GET":
@@ -261,6 +332,10 @@ class ControlHub:
             return self.room_state(room, discord=True)
         if not isinstance(body, dict):
             raise ApiError(400, "invalid_json", "Expected a JSON object")
+        if path == "/api/discord/enrollment-status":
+            self.require_enrollment_guild(body.get("guild_id"))
+            device = next((item for item in self.devices.values() if item.get("discord_user_id") == body.get("user_id")), None)
+            return {"connected": bool(device and device.get("socket") and device.get("settings"))}
         if path == "/api/discord/link":
             code, user_id = body.get("code", ""), body.get("user_id")
             if not isinstance(code, str) or not isinstance(user_id, str) or not user_id or len(user_id) > 32:
@@ -279,6 +354,8 @@ class ControlHub:
             self.persist()
             await self.send(device, {"type": "linked", "user_id": user_id})
             return {"ok": True, "device_id": device["id"], "name": device["name"]}
+        if path == "/api/discord/stream" and not any(item.get("discord_user_id") == body.get("user_id") for item in self.devices.values()):
+            return self.discord_enrollment(body.get("user_id"), body.get("guild_id"))
         device = self.owner(body.get("user_id"))
         if path == "/api/discord/stop":
             return await self.stop(device)
@@ -335,6 +412,9 @@ class ControlHub:
 
     async def control(self, device, connection, request):
         # Set before the first await so concurrent duplicate connections cannot win.
+        if device.get("revoked") or self.devices.get(device["id"]) is not device:
+            await connection.close(1008, "Presenter access revoked")
+            return
         if device.get("socket"):
             await connection.close(1008, "Relay already connected")
             return

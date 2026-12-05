@@ -2,11 +2,31 @@
 
 ## Access
 
-The server owner sets `RELAY_ENROLLMENT_PASSWORD` for enrolling presenters. If
-omitted, the server generates it in `data/control/bootstrap.env` (mode 0600).
-The existing setup token also remains valid. Enrollment returns a device token
-that the presenter saves, so reconnecting does not require the password again.
-Enrollment passwords allow creating new relay identities; keep them private.
+Open `/admin` and sign in with `ADMIN_TOKEN`. Create an enrollment with a name
+and expiry, then give its one-use token to the presenter owner. The default expiry
+is 24 hours; one hour and seven days are also available. Tokens are shown once
+and can be revoked before use. There is no shared enrollment password.
+
+The presenter exchanges that token for its own saved device credentials, so
+reconnecting does not require another invitation. `ADMIN_TOKEN` stays with the
+server owner and is not accepted as a presenter enrollment token. The admin
+page also lists enrolled presenters and can revoke their access, disconnecting
+their streams. Pending invitations and device identities persist in
+`data/control`; only token hashes are stored. Admin browser sessions expire after
+one hour and use Secure, HttpOnly cookies. Serve the admin page over HTTPS.
+
+For unattended Discord enrollment, set `DISCORD_ENABLED=true`, the application
+ID/public key, `DISCORD_GUILD_ID`, and `PUBLIC_URL`. Any member invoking
+`/startstream` in that Discord server can receive a private, one-use invitation
+valid for ten minutes. Redeeming it also links the presenter to that Discord
+account. The command waits up to five minutes for the presenter to connect,
+then continues with saved settings/a preset or the existing settings form.
+No administrator approval is required. Other servers and DMs cannot issue
+invitations. `/stream` remains an alias. Existing manually enrolled presenters
+can still use `/linkrelay`.
+
+After deploying this version, run the existing explicit command registration
+step to add `/startstream` to Discord. Startup does not change registered commands.
 
 Each stream owner sets **Stream password** in the presenter. Ordinary viewing
 links require that password. The server stores a salted scrypt hash, and a
@@ -75,8 +95,8 @@ client to enroll and start a stream, then open its private viewing link. The roo
 page is also served and asks for a stream link. `LEGACY_VIEWER_ENABLED=1` retains
 the compatibility `/ingest` path; anonymous `/watch` is always disabled.
 
-On first startup, `data/control/bootstrap.env` contains the relay enrollment
-password, setup token, and a separate bot service token. TLS certificates and the device database are
+On first startup, `data/control/bootstrap.env` contains the admin token and a
+separate bot service token. TLS certificates, invitations, and device identities are
 persisted under `data/tls` and `data/control`. Set `PUBLIC_URL` to a public HTTPS
 origin before sharing links outside the local example. See
 [configuration and controls](server/README.md) for credential and room behavior.

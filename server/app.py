@@ -148,6 +148,10 @@ class Broadcast:
             return self.response(200, self.status())
         routes = {
             "/": ("index.html", "text/html; charset=utf-8"),
+            "/admin": ("admin.html", "text/html; charset=utf-8"),
+            "/admin/": ("admin.html", "text/html; charset=utf-8"),
+            "/admin.js": ("admin.js", "text/javascript"),
+            "/admin.css": ("admin.css", "text/css"),
             "/player.js": ("player.js", "text/javascript"),
             "/appearance.js": ("appearance.js", "text/javascript"),
             "/core.js": ("core.js", "text/javascript"),

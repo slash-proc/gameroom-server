@@ -14,6 +14,7 @@ from .app import MAX_PACKET
 from .certificates import ensure_certificate
 from .control import ControlHub, ApiError
 from .viewers import ViewerAccess
+from .admin import Admin
 
 
 class Socket:
@@ -55,6 +56,7 @@ class HttpServer:
         directory = Path(os.environ.get("CONTROL_DIRECTORY", str(Path(certificates).parent / "control")))
         self.hub = ControlHub(directory, broadcast.web_root)
         self.viewer_access = ViewerAccess()
+        self.admin = Admin(self.hub)
         self.legacy_enabled = os.environ.get("LEGACY_VIEWER_ENABLED", "1").lower() in ("1", "true", "yes")
         broadcast.control = self.hub
         self.websockets = set()
@@ -121,6 +123,8 @@ class HttpServer:
     async def route(self, request):
         path = request.path
         upgrade = request.headers.get("Upgrade", "").lower() == "websocket"
+        if path.startswith("/api/admin/"):
+            return await self.admin.handle(request)
         if path.startswith("/api/viewer/"):
             room = self.hub.room(path[len("/api/viewer/"):])
             role = self.hub.authenticate_viewer(room, self.hub.bearer(request))

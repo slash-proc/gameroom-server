@@ -122,20 +122,17 @@ class ViewerAccessTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InvalidStatus):
             await connect(self.origin.replace("https:", "wss:") + "/watch", ssl=self.tls, proxy=None)
 
-    async def test_enrollment_password_and_existing_setup_token(self):
-        bootstrap = dict(line.split("=", 1) for line in (self.server.hub.directory / "bootstrap.env").read_text().splitlines())
+    async def test_enrollment_requires_generated_token(self):
         target = self.origin + "/api/devices"
         async with self.http.post(target, json={"name": "Relay", "password": "wrong"}) as response:
             self.assertEqual(response.status, 401)
-        async with self.http.post(target, json={"name": "Relay", "password": bootstrap["RELAY_ENROLLMENT_PASSWORD"]}) as response:
+        invitation = self.server.hub.issue_enrollment("Relay")
+        async with self.http.post(target, json={"enrollment_token": invitation["enrollment_token"]}) as response:
             self.assertEqual(response.status, 201)
             device = await response.json()
         self.assertNotIn(device["device_token"], self.server.hub.database.read_text())
         async with self.http.post(target, json={"name": "Advanced"},
                                   headers={"Authorization": f"Bearer {self.server.hub.admin_token}"}) as response:
-            self.assertEqual(response.status, 201)
-        for _ in range(8):
-            async with self.http.post(target, json={"password": ""}) as response:
-                self.assertEqual(response.status, 401)
-        async with self.http.post(target, json={"password": ""}) as response:
-            self.assertEqual(response.status, 429)
+            self.assertEqual(response.status, 401)
+        async with self.http.post(target, json={"password": self.server.hub.admin_token}) as response:
+            self.assertEqual(response.status, 401)

@@ -52,6 +52,7 @@ class SecretConversionTests(unittest.TestCase):
                          "BOT_CONTROL_TOKEN='service # token' # comment\r\n"
                          "RELAY_ENROLLMENT_PASSWORD='enroll test'\r\n"
                          "DISCORD_APPLICATION_ID=123456\r\n"
+                         "DISCORD_GUILD_ID=987654321\r\n"
                          f"DISCORD_PUBLIC_KEY={'ab' * 32}\r\n"
                          "DISCORD_BOT_TOKEN=must-not-copy\r\nPUBLIC_URL=https://example.com\r\n")
         second = self.env("second.env", 'ADMIN_TOKEN="quoted \\"token\\" \\\\value\\nline"\n')
@@ -60,11 +61,12 @@ class SecretConversionTests(unittest.TestCase):
         server, discord = self.documents()
         self.assertEqual(server, {"name": "gameroom-server-secrets", "namespace": "gameroom-eu",
                          "values": {"ADMIN_TOKEN": 'quoted "token" \\value\nline',
-                                    "BOT_CONTROL_TOKEN": "service # token", "RELAY_ENROLLMENT_PASSWORD": "enroll test"}})
+                                    "BOT_CONTROL_TOKEN": "service # token"}})
         self.assertEqual(discord["name"], "gameroom-discord")
-        self.assertEqual(discord["values"], {"DISCORD_APPLICATION_ID": "123456", "DISCORD_PUBLIC_KEY": "ab" * 32})
+        self.assertEqual(discord["values"], {"DISCORD_APPLICATION_ID": "123456", "DISCORD_PUBLIC_KEY": "ab" * 32, "DISCORD_GUILD_ID": "987654321"})
         self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
         self.assertNotIn("must-not-copy", self.output.read_text())
+        self.assertNotIn("RELAY_ENROLLMENT_PASSWORD", self.output.read_text())
         self.assertNotIn("quoted", result.stdout + result.stderr)
 
     def test_assignments_are_literal_and_filename_is_not_an_awk_assignment(self):

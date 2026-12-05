@@ -8,6 +8,12 @@ spec:
       containers:
         - name: server
           env:
+            - name: DISCORD_GUILD_ID
+              valueFrom:
+                secretKeyRef:
+                  name: gameroom-discord
+                  key: DISCORD_GUILD_ID
+                  optional: true
             - name: DISCORD_APPLICATION_ID
               valueFrom:
                 secretKeyRef:

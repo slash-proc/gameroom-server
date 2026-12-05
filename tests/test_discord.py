@@ -111,10 +111,12 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.environment.stop()
         self.directory.cleanup()
 
-    async def interaction(self, data, owner="100", interaction_type=2):
+    async def interaction(self, data, owner="100", interaction_type=2, guild_id=None):
         self.sequence += 1
         payload = {"type": interaction_type, "id": str(self.sequence), "token": "test-interaction-token",
                    "application_id": "123456789", "member": {"user": {"id": owner}}, "data": data}
+        if guild_id is not None:
+            payload["guild_id"] = guild_id
         body = json.dumps(payload).encode()
         timestamp = str(int(time.time()))
         headers = {"Content-Type": "application/json", "X-Signature-Timestamp": timestamp,
@@ -131,8 +133,12 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.fail(f"No {kind} message")
 
     async def relay(self, saved=True, allow=True):
-        async with self.http.post(self.url + "/api/devices", json={"name": "Embedded test"},
-                                 headers={"Authorization": f"Bearer {self.hub.admin_token}"}) as response:
+        async with self.http.post(self.url + "/api/admin/enrollments", json={"name": "Embedded test"},
+                                 headers={"Authorization": f"Bearer {self.hub.admin_token}", "X-Gameroom-Admin": "1"}) as response:
+            self.assertEqual(response.status, 201)
+            invitation = await response.json()
+        # Only the one-use invitation is sent by the presenter.
+        async with self.http.post(self.url + "/api/devices", json={"enrollment_token": invitation["enrollment_token"]}) as response:
             self.assertEqual(response.status, 201)
             device = await response.json()
         client = await connect(self.ws_url + "/control", ssl=self.tls, proxy=None,
@@ -148,6 +154,57 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.bot.idle(), 5)
         self.assertEqual(self.hub.devices[device["device_id"]]["discord_user_id"], "100")
         return device, client
+
+    async def test_enrollment_token_connects_and_links_without_admin_token(self):
+        device, control = await self.relay()
+        self.assertEqual(self.hub.devices[device["device_id"]]["discord_user_id"], "100")
+        await self.interaction({"name": "stream"})
+        command = await self.message(control, "command")
+        self.assertEqual(command["action"], "start")
+        await self.interaction({"name": "stopstream"})
+        await asyncio.wait_for(self.bot.idle(), 5)
+        self.assertFalse(self.hub.rooms)
+
+    async def test_startstream_enrolls_guild_member_and_continues_without_admin(self):
+        self.hub.discord_guild_id = "987654321"
+        self.bot.pause = lambda _: asyncio.sleep(0.01)
+        reply = await self.interaction({"name": "startstream"}, guild_id="987654321")
+        self.assertEqual(reply, {"type": 5, "data": {"flags": 64}})
+        async with asyncio.timeout(5):
+            while not any("Enrollment token:" in call[2].get("content", "") for call in self.transport.calls):
+                await asyncio.sleep(0.01)
+        delivery = next(body for method, _, body in self.transport.calls if "Enrollment token:" in body.get("content", ""))
+        token = delivery["content"].split("```\n", 1)[1].split("\n```", 1)[0]
+        self.assertIn("https://watch.example.com", delivery["content"])
+        self.assertNotIn(self.hub.admin_token, delivery["content"])
+        self.assertFalse(any(method == "POST" for method, _, _ in self.transport.calls))
+        async with self.http.post(self.url + "/api/devices", json={"enrollment_token": token}) as response:
+            self.assertEqual(response.status, 201)
+            device = await response.json()
+        self.assertEqual(self.hub.devices[device["device_id"]]["discord_user_id"], "100")
+        async with self.http.post(self.url + "/api/devices", json={"enrollment_token": token}) as response:
+            self.assertEqual(response.status, 401)
+        control = await connect(self.ws_url + "/control", ssl=self.tls, proxy=None,
+                                additional_headers={"Authorization": f'Bearer {device["device_token"]}'})
+        self.clients.append(control)
+        await self.message(control, "connected")
+        await control.send(json.dumps({"type": "hello", "settings": QUALITY, "saved": True, "presets": [], "allow_discord": True}))
+        command = await self.message(control, "command")
+        publisher = await connect(self.ws_url + "/ingest/" + command["room_id"], ssl=self.tls, proxy=None,
+                                  additional_headers={"Authorization": f'Bearer {device["device_token"]}'})
+        self.clients.append(publisher)
+        await publisher.send(source_info("Discord enrolled presenter", 320, 180, 30))
+        await publisher.send(packet(1, self.video[0], 0, 33333, key=True))
+        await asyncio.wait_for(self.bot.idle(), 5)
+        self.assertFalse(self.bot.enrolling)
+        public = [body for method, _, body in self.transport.calls if method == "POST"]
+        self.assertEqual(len(public), 1)
+        self.assertNotIn(token, json.dumps(public))
+        count = len(self.hub.enrollments)
+        for owner, guild in (("200", "111111111"), ("300", None)):
+            await self.interaction({"name": "startstream"}, owner=owner, guild_id=guild)
+            await asyncio.wait_for(self.bot.idle(), 5)
+        self.assertEqual(len(self.hub.enrollments), count, "Other Discord servers and DMs must not issue invitations")
 
     async def test_shared_listener_signatures_and_cleanup(self):
         self.assertIsNotNone(self.bot)

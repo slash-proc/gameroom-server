@@ -48,7 +48,7 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
 
     async def api(self, path, body=None, token=None, method="POST"):
         async with self.http.request(method, self.http_url + path, json=body,
-                                     headers={"Authorization": f"Bearer {token or self.app.control.bot_token}"}) as response:
+                                     headers={"Authorization": f"Bearer {token or self.app.control.bot_token}", "X-Gameroom-Admin": "1"}) as response:
             return response.status, await response.json()
 
     async def socket(self, path, token=None, protocols=None):
@@ -65,7 +65,9 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.fail(f"No {kind} message")
 
     async def relay(self, name="My PC", saved=False, allow=True, presets=None):
-        status, device = await self.api("/api/devices", {"name": name}, self.app.control.admin_token)
+        status, invitation = await self.api("/api/admin/enrollments", {"name": name}, self.app.control.admin_token)
+        self.assertEqual(status, 201)
+        status, device = await self.api("/api/devices", {"enrollment_token": invitation["enrollment_token"]})
         self.assertEqual(status, 201)
         client = await self.socket("/control", device["device_token"])
         await self.message(client, "connected")

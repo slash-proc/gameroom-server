@@ -56,13 +56,46 @@ Discord link grants viewing to anyone holding it until the room ends.
 
 ## Identity and controls
 
-`POST /api/devices` uses `Authorization: Bearer <ADMIN_TOKEN>` and JSON
-`{"name":"My PC"}`. It returns `{device_id,device_token}`. Setup and bot tokens
-are distinct; neither viewing nor device tokens authorize the bot service API.
-Alternatively, POST JSON `{name,password}` using the server owner's
-`RELAY_ENROLLMENT_PASSWORD`. The existing setup token is also accepted in that
-field. Enrollment passwords are never saved by the presenter; each enrolled
-device reconnects using its own device token.
+The server owner signs into `/admin` with `ADMIN_TOKEN` and creates a named,
+one-use invitation. The presenter sends `POST /api/devices` with JSON
+`{enrollment_token}` and receives `{device_id,device_token}`. The invitation is
+consumed atomically and expires by default after 24 hours. An administrator can
+choose 300 to 604800 seconds. Invites and device credentials persist as hashes.
+The `password` JSON field remains an alias for generated invitation tokens so
+older presenters can redeem them. Admin tokens and shared enrollment passwords
+are never accepted at this endpoint. Each enrolled device reconnects using its
+own saved device token. Existing enrolled devices remain valid after upgrading.
+
+Admin endpoints use a one-hour Secure, HttpOnly, SameSite=Strict session cookie
+under `/api/admin`, or an admin bearer token for operator tools. Mutating requests
+require `X-Gameroom-Admin: 1`; cross-origin requests are rejected.
+
+| Request | Body / response |
+| --- | --- |
+| `GET /api/admin/session` | `{authenticated}` |
+| `POST /api/admin/session` | `{token}` signs in |
+| `DELETE /api/admin/session` | Revokes the browser session |
+| `GET /api/admin/enrollments` | Lists metadata, without raw tokens or hashes |
+| `POST /api/admin/enrollments` | `{name,expires_in?}` returns `{id,name,created_at,expires_at,enrollment_token}` once |
+| `DELETE /api/admin/enrollments/<id>` | Revokes an invitation |
+| `GET /api/admin/devices` | Lists presenter metadata |
+| `DELETE /api/admin/devices/<id>` | Revokes the device and closes its stream and control sockets |
+
+The admin token is only for the server owner. Bot service and viewing tokens do
+not authorize admin operations. Admin credentials never enter the presenter.
+
+`POST /api/discord/stream` accepts the verified interaction's `guild_id`. If the
+caller has no linked presenter, enrollment is allowed only when it matches the
+configured `DISCORD_GUILD_ID` and `PUBLIC_URL` is set. The response is
+`{status:"enrollment_required",enrollment_token,expires_at,server_url}`. The
+invitation is valid for ten minutes and is bound to the Discord caller; consuming
+it links the new device automatically. It requires no admin approval. The bot
+delivers it by editing an ephemeral response, never a public channel message.
+`POST /api/discord/enrollment-status` with `{user_id,guild_id}` returns
+`{connected}` after the device's control hello is accepted. The bot waits for up
+to five minutes and then resumes the stream command, or asks the user to run it
+again after connecting. These endpoints use the trusted bot service boundary;
+public clients cannot submit unsigned Discord identities.
 
 The relay's first `/control` message is:
 

@@ -2,15 +2,17 @@ The HTTPS server serves the player, authenticated control API, and binary media
 WebSockets on port 18443. Compressed media still passes through the existing
 Wasmtime validator and browser WASM/WebCodecs player.
 
-Setup tokens
-------------
+Administrator and presenter tokens
+----------------------------------
 
-On first start the server creates `data/control/bootstrap.env` with an
-`RELAY_ENROLLMENT_PASSWORD`, `ADMIN_TOKEN` (advanced setup) and a separate
-`BOT_CONTROL_TOKEN` (external service). This file has mode 0600. Set their environment variables explicitly to
-override its generated value. External bot deployments use the bot service token;
-the Windows/Linux GUI consumes the enrollment password/setup token once and then stores its own
-device token. Device credentials are stored as SHA-256 hashes in `devices.json`.
+On first start the server creates `data/control/bootstrap.env` with `ADMIN_TOKEN`
+and a separate `BOT_CONTROL_TOKEN` (external service), with mode 0600. Their
+environment variables override generated values. Sign in at `/admin` with the
+admin token to generate one-use, expiring presenter enrollment tokens. Presenters
+exchange these invitations for saved device credentials. Invitations and device
+tokens are stored as SHA-256 hashes in `enrollments.json` and `devices.json`.
+External bot deployments use the bot service token. The embedded Discord module
+does not need either admin credentials or an external bot service token.
 
 Mount `data/control` persistently along with `data/tls`. Set `PUBLIC_URL` to the
 public HTTPS origin before sharing links, for example `https://watch.example.com`.
@@ -25,11 +27,17 @@ grant, or a separate Discord-issued viewing secret. See [Access](../README.md#ac
 Control contract
 ----------------
 
-`Authorization: Bearer <ADMIN_TOKEN>` authorizes `POST /api/devices` with
-`{"name":"My PC"}`. The response is `{device_id,device_token}`. Device tokens
-authorize `/control` and only that device's `/ingest/<room>` path.
-Alternatively, enroll with JSON `{name,password}` containing the server's relay
-enrollment password. The setup token is also accepted in that password field.
+`POST /api/admin/session` with JSON `{token:ADMIN_TOKEN}` signs into the admin UI.
+Admin mutations require the `X-Gameroom-Admin: 1` header and same-origin requests.
+`POST /api/admin/enrollments` with `{name,expires_in?}` issues a one-use invitation;
+`expires_in` defaults to 86400 seconds. The session cookie or admin bearer token
+authorizes this operation. List/revoke invitations and devices through the same
+admin API; see [PROTOCOL.md](../PROTOCOL.md).
+
+`POST /api/devices` with `{enrollment_token}` consumes one invitation and returns
+`{device_id,device_token}`. The compatibility field `password` accepts a generated
+invitation only. Neither an admin token nor a shared password enrolls a device.
+Device tokens authorize `/control` and only that device's `/ingest/<room>` path.
 
 The device opens a WSS `/control` connection, then sends a `hello` message with
 `device_id`, `settings`, `saved`, `presets`, `allow_discord`, and `stream_password`. Repeated `hello`

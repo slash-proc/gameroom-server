@@ -1,0 +1,26 @@
+.admin-shell { max-width: 1000px; }
+.admin-card { margin-bottom: 22px; padding: 26px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
+.admin-login { max-width: 390px; margin: 60px auto 22px; }
+.admin-card h1, .admin-card h2 { margin: 0 0 22px; font-size: 20px; font-weight: 550; }
+.admin-card h2 { font-size: 16px; }
+.admin-card form, .admin-card label { display: grid; gap: 12px; font-size: 13px; }
+.admin-card input, .admin-card select { width: 100%; min-width: 0; padding: 11px; color: var(--text); background: var(--page); border: 1px solid var(--line); border-radius: 7px; }
+.admin-button { padding: 10px 14px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line); border-radius: 7px; white-space: nowrap; }
+.admin-button:hover { background: var(--surface-hover); }
+.enrollment-form { grid-template-columns: minmax(0, 1fr) 150px auto; align-items: end; }
+.issued-token { margin-top: 24px; padding-top: 22px; border-top: 1px solid var(--line); }
+.token-row { display: flex; gap: 10px; margin-top: 12px; }
+.issued-token input { font-family: ui-monospace, monospace; }
+.issued-token p, #admin-status { font-size: 13px; color: var(--muted); }
+.table-scroll { overflow-x: auto; }
+.admin-card table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }
+.admin-card th { color: var(--muted); font-weight: 500; }
+.admin-card th, .admin-card td { padding: 12px 10px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.admin-card tr:last-child td { border-bottom: 0; }
+.admin-card td:last-child, .admin-card th:last-child { text-align: right; }
+@media (max-width: 650px) {
+  .admin-card { padding: 20px 16px; }
+  .enrollment-form { grid-template-columns: minmax(0, 1fr); }
+  .token-row { flex-wrap: wrap; }
+  .admin-card th, .admin-card td { padding: 10px 5px; }
+}

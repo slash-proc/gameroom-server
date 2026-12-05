@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en" data-theme="theater">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Gameroom admin</title>
+  <script src="/appearance.js"></script>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body>
+  <header class="topbar"><div class="topbar-inner">
+    <a class="wordmark" href="/">gameroom<span class="brand-period">.</span></a>
+    <div class="header-actions">
+      <label class="theme-control" for="theme-select">Theme <select id="theme-select"><option value="theater">Theater</option><option value="classic">Original</option><option value="dark">Dark</option><option value="light">Light</option></select></label>
+      <button id="sign-out" class="admin-button" hidden>Sign out</button>
+    </div>
+  </div></header>
+  <main class="shell admin-shell">
+    <section class="admin-card admin-login" id="login-panel">
+      <h1>Admin</h1>
+      <form id="login-form">
+        <label for="admin-token">Admin token</label>
+        <input id="admin-token" type="password" autocomplete="current-password" required>
+        <button class="primary" type="submit">Sign in</button>
+      </form>
+    </section>
+    <div id="admin-panel" hidden>
+      <section class="admin-card">
+        <h1>Presenter enrollment</h1>
+        <form id="enrollment-form" class="enrollment-form">
+          <label>Name <input id="presenter-name" maxlength="80" autocomplete="off" required></label>
+          <label>Expires in <select id="enrollment-expiry"><option value="3600">1 hour</option><option value="86400" selected>24 hours</option><option value="604800">7 days</option></select></label>
+          <button class="primary" type="submit">Generate token</button>
+        </form>
+        <section class="issued-token" id="issued-panel" hidden>
+          <label for="issued-token">Enrollment token</label>
+          <div class="token-row"><input id="issued-token" readonly autocomplete="off" spellcheck="false"><button class="admin-button" id="copy-token">Copy</button><button class="admin-button" id="clear-token">Clear</button></div>
+          <p>One use. Shown once.</p>
+        </section>
+      </section>
+      <section class="admin-card">
+        <h2>Enrollments</h2>
+        <div class="table-scroll"><table><thead><tr><th>Name</th><th>Status</th><th>Expires</th><th>Action</th></tr></thead><tbody id="enrollment-list"></tbody></table></div>
+      </section>
+      <section class="admin-card">
+        <h2>Presenters</h2>
+        <div class="table-scroll"><table><thead><tr><th>Name</th><th>Connection</th><th>Discord account</th><th>Action</th></tr></thead><tbody id="device-list"></tbody></table></div>
+      </section>
+    </div>
+    <p id="admin-status" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>
