@@ -116,8 +116,6 @@ docker compose -f compose.yaml -f compose.local.yaml up --build -d bot
 
 The overlay joins `gameroom-server_default` and mounts `../data/tls/localhost.crt`. Override `GAMEROOM_NETWORK` and `GAMEROOM_CA_FILE` when the server uses another network or certificate location. The mount requires an existing certificate file and never creates one or disables certificate verification.
 
-The original workspace's root integration stack runs Discord inside the server. For a standalone bot connected to that stack, use `GAMEROOM_NETWORK=gamestream-over-http_default` and `GAMEROOM_CA_FILE=../../data/tls/localhost.crt` from `discord/` with the same overlay command. These paths are runtime configuration, not build dependencies.
-
 The host port binds to localhost by default. Interaction tokens exist only in process memory for replies. Setup cards expire after ten minutes and can be used only by the caller. Anyone with a posted viewing link can watch until the stream ends, so post in a channel appropriate for that audience. Relinking, new setup after a restart, or a retry after an expired interaction is done with a fresh command.
 
 ### Temporary HTTPS for a standalone Discord test

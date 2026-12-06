@@ -71,12 +71,10 @@ Further performance measurements are deferred until the infrastructure is ready.
    establish repository Actions permissions, Docker Hub publishing access, or a
    successful hosted tagged build. No tag or release is created locally.
 
-Historical verification artifacts are local generated files, excluded from
-source control: `build/logs/4k120-wire.json`,
-`gameroom-server/build/browser/av1/live/firefox-result.json`,
-`gameroom-server/build/browser/native-room-result.json`, and
-`build/logs/embedded-discord-live-verification.log`. They are observations of
-the tested setup, rather than a performance guarantee.
+Verification artifacts are local generated files under this project's `build/`
+directory, excluded from source control. Files from the retired workspace
+harness are archived in `build/retired-workspace.tar.gz`. They are observations
+of the tested setup, rather than a performance guarantee.
 
 ## Deliberately deferred
 
