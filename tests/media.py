@@ -50,38 +50,77 @@ def opus_packets(data):
     return result
 
 
-def create_demo(directory, width=1280, height=720, fps=30, seconds=4):
+def ivf_frames(data):
+    offset = 32
+    while offset < len(data):
+        size = struct.unpack_from('<I', data, offset)[0]
+        yield data[offset + 12:offset + 12 + size]
+        offset += 12 + size
+
+
+def create_demo(directory, width=1280, height=720, fps=30, seconds=4, codec="h264"):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    video_path, audio_path = directory / "demo.h264", directory / "demo.opus"
+    format_name = {"h264": "h264", "hevc": "hevc", "av1": "ivf"}[codec]
+    video_path, audio_path = directory / f"demo.{format_name}", directory / "demo.opus"
     video_command = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size={width}x{height}:rate={fps}",
-                     "-t", str(seconds), "-an", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-tune", "zerolatency",
-                     "-pix_fmt", "yuv420p", "-b:v", "3M", "-x264-params", f"keyint={fps}:min-keyint={fps}:scenecut=0:repeat-headers=1:aud=1",
-                     "-f", "h264", str(video_path)]
+                     "-t", str(seconds), "-an", "-threads", "2", "-pix_fmt", "yuv420p", "-b:v", "3M"]
+    if codec == "h264":
+        video_command += ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-x264-params",
+                          f"keyint={fps}:min-keyint={fps}:scenecut=0:repeat-headers=1:aud=1"]
+    elif codec == "hevc":
+        video_command += ["-c:v", "libx265", "-preset", "ultrafast", "-tune", "zerolatency", "-x265-params",
+                          f"keyint={fps}:min-keyint={fps}:scenecut=0:repeat-headers=1:aud=1:pools=1:frame-threads=1:log-level=error"]
+    else:
+        video_command += ["-c:v", "libaom-av1", "-cpu-used", "8", "-lag-in-frames", "0", "-g", str(fps)]
     audio_command = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
                      "-t", str(seconds), "-ac", "2", "-c:a", "libopus", "-frame_duration", "10", "-f", "opus", str(audio_path)]
-    subprocess.run(video_command, check=True)
+    subprocess.run(video_command + ["-f", format_name, str(video_path)], check=True)
     subprocess.run(audio_command, check=True)
-    return h264_frames(video_path.read_bytes()), opus_packets(audio_path.read_bytes())
+    data = video_path.read_bytes()
+    if codec == "h264":
+        frames = h264_frames(data)
+    elif codec == "hevc":
+        starts = [match.start() for match in re.finditer(b"\x00\x00(?:\x00)?\x01\x46", data)]
+        frames = [data[start:end] for start, end in zip(starts, starts[1:] + [len(data)])]
+    else:
+        frames = list(ivf_frames(data))
+    return frames, opus_packets(audio_path.read_bytes())
 
 
-async def demo_packets(width=1280, height=720, fps=30, repeat=True):
-    work = Path(__file__).resolve().parents[1] / "build" / "demo"
+async def demo_packets(width=1280, height=720, fps=30, repeat=True, codec="h264", work=None, include_audio=True):
+    work = work or Path(__file__).resolve().parents[1] / "build" / "demo"
     work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="run-", dir=work) as temp:
-        video, audio = await asyncio.to_thread(create_demo, temp, width, height, fps)
+        video, audio = await asyncio.to_thread(create_demo, temp, width, height, fps, codec=codec)
+        if codec == "av1":
+            metadata = await asyncio.to_thread(subprocess.check_output, [
+                "ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "frame=key_frame",
+                "-of", "json", str(Path(temp) / "demo.ivf"),
+            ])
+            keys = [bool(frame["key_frame"]) for frame in json.loads(metadata)["frames"]]
+            if len(keys) != len(video):
+                raise ValueError("AV1 packet/frame count mismatch")
+        elif codec == "hevc":
+            keys = [any(16 <= (match[1][0] >> 1) & 63 <= 21
+                        for match in re.finditer(b"\x00\x00(?:\x00)?\x01(.)", frame, re.DOTALL)) for frame in video]
+        else:
+            keys = [is_keyframe(frame) for frame in video]
+    codec_id = {"h264": 1, "hevc": 2, "av1": 3}[codec]
     duration = round(len(video) * 1_000_000 / fps)
     audio = audio[:duration // 10000]
+    events = [(round(i * 1_000_000 / fps), 1, frame, key) for i, (frame, key) in enumerate(zip(video, keys))]
+    if include_audio:
+        events += [(i * 10000, 2, sample, False) for i, sample in enumerate(audio)]
+    events.sort(key=lambda event: (event[0], event[1]))
     sequence, loop = 0, 0
     start = asyncio.get_running_loop().time()
     while True:
-        events = [(round(i * 1_000_000 / fps), 1, frame) for i, frame in enumerate(video)]
-        events += [(i * 10000, 2, sample) for i, sample in enumerate(audio)]
-        for timestamp, kind, payload in sorted(events, key=lambda event: (event[0], event[1])):
+        for timestamp, kind, payload, key in events:
             timestamp += loop * duration
             await asyncio.sleep(max(0, start + timestamp / 1e6 - asyncio.get_running_loop().time()))
             yield packet(kind, payload, timestamp, round(1e6 / fps) if kind == 1 else 10000,
-                         sequence, kind == 1 and is_keyframe(payload))
+                         sequence, key, codec_id)
             sequence += 1
         if not repeat:
             return

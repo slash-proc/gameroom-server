@@ -1,5 +1,6 @@
 {
   "htmx": { "tag": "v4.0.2", "published": "2026-11-18T01:44:17Z" },
+  "mediabunny": { "version": "1.66.5" },
   "python": {
     "websockets": "17.4", "cryptography": "51.0.1", "wasmtime": "51.0.0",
     "playwright": "1.65.3", "aiohttp": "3.14.5"

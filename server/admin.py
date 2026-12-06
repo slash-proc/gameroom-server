@@ -13,8 +13,9 @@ class Admin:
     cookie = "gameroom_admin"
     lifetime = 3600
 
-    def __init__(self, hub):
+    def __init__(self, hub, client_address):
         self.hub = hub
+        self.client_address = client_address
         self.sessions = {}
         self.attempts = PasswordAttempts()
         self.token_hash = password_digest(digest(hub.admin_token))
@@ -57,7 +58,7 @@ class Admin:
                 # Hash first so custom admin token lengths do not change the
                 # bounded password-verification input size.
                 import hashlib
-                await self.attempts.verify(request.remote, hashlib.sha256(encoded).hexdigest(), self.token_hash)
+                await self.attempts.verify(self.client_address(request), hashlib.sha256(encoded).hexdigest(), self.token_hash)
                 previous = request.cookies.get(self.cookie, "")
                 if previous.isascii():
                     self.sessions.pop(digest(previous), None)
@@ -93,11 +94,7 @@ class Admin:
                 body = await self.hub.body(request)
                 return self.response(self.hub.issue_enrollment(body.get("name"), body.get("expires_in", 86400)), 201)
         if path.startswith("/api/admin/enrollments/") and request.method == "DELETE":
-            record = self.hub.enrollments.get(path.removeprefix("/api/admin/enrollments/"))
-            if not record:
-                raise ApiError(404, "enrollment_not_found", "Enrollment not found")
-            record["revoked_at"] = int(time.time())
-            self.hub.persist_enrollments()
+            self.hub.revoke_enrollment(path.removeprefix("/api/admin/enrollments/"))
             return self.response({"ok": True})
         if path == "/api/admin/devices" and request.method == "GET":
             return self.response({"devices": [{"id": device["id"], "name": device["name"],

@@ -2,6 +2,10 @@ Dependencies and provenance:
 
 - `web/vendor/htmx.min.js`: HTMX 4.0.2, unmodified, Zero-Clause BSD. Its license
   is retained in `web/vendor/HTMX-LICENSE`; the player serves both locally.
+- `web/vendor/mediabunny.min.mjs`: Mediabunny 1.66.5, the unmodified browser
+  bundle, MPL 2.0. Its license is retained in `web/vendor/MEDIABUNNY-LICENSE`.
+  The [corresponding npm package](https://registry.npmjs.org/mediabunny/-/mediabunny-1.66.5.tgz)
+  contains the source in `package/src/`.
 - Python runtime packages are pinned in `requirements.txt`; the browser test
   dependency is pinned in `requirements-browser.txt`.
 - The Rust media core under `core/` has no external Rust dependencies. Its one

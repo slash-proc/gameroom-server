@@ -49,17 +49,39 @@ No sibling checkout or named build context is required. The package remains inde
 testable. Direct Python and standalone HTTP-service modes below are retained
 for existing deployments and development.
 
+## Register Discord commands
+
+From the server repository root, run the script with the target Discord server ID.
+It uses Python 3.9 or later and reads `DISCORD_APPLICATION_ID` and
+`DISCORD_BOT_TOKEN` from `discord/.env` or the shell environment.
+
+```sh
+./discord/register SECOND_SERVER_ID
+```
+
+The script sends the command definitions directly to Discord and replaces the
+application's command list for the selected server. Run `./discord/register`
+to use the configured `DISCORD_GUILD_ID`, or `./discord/register --global` to
+register globally. With no server ID configured or supplied, registration is
+global.
+
+The Compose alternative runs from `discord/`.
+
+```sh
+docker compose --profile tools run --rm -e DISCORD_GUILD_ID=SECOND_SERVER_ID register
+```
+
 ## Local checks
 
 `/stream` starts an existing linked presenter, or offers a private enrollment
-token when the caller has none. Automatic enrollment is restricted to the
-server's configured `DISCORD_GUILD_ID`; DMs and other guilds cannot request it.
+token when the caller has none. The Gameroom server allows automatic enrollment
+in the Discord servers listed in `DISCORD_GUILD_IDS`. It accepts a
+comma-separated list and falls back to the legacy `DISCORD_GUILD_ID`.
 The user enters the ten-minute, one-use token in Gameroom, enrolls, and connects.
 The server links that device to the Discord caller. The bot waits up to five
 minutes, then continues stream setup. The administrator does not need to be
 online. `/linkrelay` supports presenters enrolled manually through the admin
-page. Re-run explicit command registration after deployment to update Discord's
-command list.
+page. The bot posts the watch link in the channel where `/stream` was requested.
 
 Run the package checks with the existing Compose tooling service:
 
@@ -96,15 +118,8 @@ Export the environment variables listed in `.env.example` before the final comma
 1. Copy `.env.example` to `.env`. Set the Discord application ID and public key from the Developer Portal. Copy the server’s bot control token from its configured `data/control/bootstrap.env` (or use the explicit `BOT_CONTROL_TOKEN` configured on the server).
 2. Set `GAMEROOM_URL` to the server’s HTTPS origin. For a publicly trusted remote server, the base Compose file requires no neighboring files or external Docker network. For a local self-signed server, use the optional local-server overlay described below; TLS verification stays enabled.
 3. Start `docker compose up --build -d bot`. Put an HTTPS reverse proxy in front of this service, routing `/interactions` to port 18445. Set the public URL ending in `/interactions` as the application’s Interactions Endpoint URL. Discord’s signed PING is supported.
-4. Register the commands explicitly when ready. This replaces this application’s command list, so this is deliberately separate from startup. Set `DISCORD_BOT_TOKEN` and optionally `DISCORD_GUILD_ID`, then run:
-
-   ```sh
-   docker compose --profile tools run --rm register
-   ```
-
+4. [Register the commands](#register-discord-commands) using `./register` from this directory.
 5. In Gameroom, connect the relay and choose Link Discord. Enter its one-time code with `/linkrelay code:…`. The code expires after five minutes. Run `/stream`, optionally with the exact name of a saved client preset.
-
-The equivalent direct Python registration command is `python -m gameroom_discord_bot.register`. It is only for the later manual setup step; the service never registers commands during startup. The Discord bot token is required only by that module, not by normal HTTP interactions.
 
 ### Local server connection
 
@@ -114,7 +129,11 @@ When running the server from the parent directory, start it first, keep `GAMEROO
 docker compose -f compose.yaml -f compose.local.yaml up --build -d bot
 ```
 
-The overlay joins `gameroom-server_default` and mounts `../data/tls/localhost.crt`. Override `GAMEROOM_NETWORK` and `GAMEROOM_CA_FILE` when the server uses another network or certificate location. The mount requires an existing certificate file and never creates one or disables certificate verification.
+The overlay joins `gameroom-server_default` and defaults to the certificate at
+`../data/tls/localhost.crt` for bind-mounted server data. For a named volume,
+export the public certificate with `docker compose cp server:/app/data/tls/localhost.crt build/server-ca.pem`
+from the server checkout, then set `GAMEROOM_CA_FILE=../build/server-ca.pem`
+in the bot configuration. Override `GAMEROOM_NETWORK` for another server network.
 
 The host port binds to localhost by default. Interaction tokens exist only in process memory for replies. Setup cards expire after ten minutes and can be used only by the caller. Anyone with a posted viewing link can watch until the stream ends, so post in a channel appropriate for that audience. Relinking, new setup after a restart, or a retry after an expired interaction is done with a fresh command.
 

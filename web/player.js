@@ -1,4 +1,5 @@
 import { MediaCore } from '/core.js';
+import { ClipControls } from '/clips.js';
 
 const $ = id => document.getElementById(id);
 const room = location.pathname.match(/^\/r\/([A-Za-z0-9_-]+)$/)?.[1];
@@ -57,8 +58,10 @@ $('password-form').addEventListener('submit', async event => {
 checkViewerAccess();
 const canvas = $('video');
 const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
+const clips = new ClipControls();
 let core, socket, video, audio, audioContext, volumeGain, source;
 let generation = 0, revision = -1, muted = true;
+let clipEpoch = 0;
 // Reuse existing volume preferences when upgrading to the new application name.
 let volume = Math.max(0, Math.min(1, Number(localStorage.getItem('gameroom.volume') ?? localStorage.getItem('screenroom.volume') ?? 1)));
 if (!Number.isFinite(volume)) volume = 1;
@@ -70,6 +73,10 @@ let timeline = null;
 let fpsStart = 0, fpsFrames = 0, measuredFps = 0;
 const timers = new Map(), sounds = new Set();
 const MAX_RENDER_FRAMES = 16, MAX_RENDER_DELAY_MS = 250;
+const MAX_PENDING_PACKETS = 96, MAX_PENDING_BYTES = 16 * 1024 * 1024;
+const MAX_VIDEO_DECODE_QUEUE = 24, MAX_AUDIO_DECODE_QUEUE = 50;
+const MAX_AUDIO_CLOCK_DRIFT = 0.025;
+let reconnectTimer, opening = false;
 let renderOrigin = null, renderSlot = -1;
 
 function resetRendering() {
@@ -139,6 +146,8 @@ function idle(title = '') {
 
 function stop() {
   generation++;
+  clearTimeout(reconnectTimer);
+  opening = false;
   if (socket) socket.close();
   socket = null;
   resetDecoders();
@@ -151,16 +160,16 @@ function stop() {
   idle();
 }
 
-async function configureVideo(record) {
+async function configureVideo(record, current) {
   if (record.revision === revision) return;
   if (record.format === 1 && !record.config.length) throw new Error('Video configuration unavailable');
   const config = { codec: record.codec, optimizeForLatency: true, hardwareAcceleration: 'no-preference',
                    codedWidth: source.width, codedHeight: source.height };
   if (record.config.length) config.description = record.config.slice();
   const supported = await VideoDecoder.isConfigSupported(config);
+  if (current !== generation) return;
   if (!supported.supported) throw new Error(`${source.codec.toUpperCase()} decoding unavailable`);
   if (video && video.state !== 'closed') video.close();
-  const current = generation;
   video = new VideoDecoder({
     output(frame) {
       if (current !== generation || !keepRenderedFrame(frame.timestamp)) {
@@ -208,17 +217,47 @@ async function configureVideo(record) {
       }, wait);
       timers.set(timer, frame);
     },
-    error(error) { const codec = source?.codec?.toUpperCase() || 'Video'; stop(); showError(new Error(`${codec} decoder: ${error.message}`)); },
+    error(error) {
+      if (current !== generation) return;
+      const codec = source?.codec?.toUpperCase() || 'Video';
+      stop();
+      showError(new Error(`${codec} decoder: ${error.message}`));
+    },
   });
   video.configure(config);
   revision = record.revision;
 }
 
-function configureAudio() {
+function configureAudio(current, recover) {
   audio = new AudioDecoder({
     output(frame) {
+      if (current !== generation) {
+        frame.close();
+        return;
+      }
       const target = clock(frame.timestamp);
+      const wallNow = performance.now() / 1000;
+      if (sounds.size >= MAX_AUDIO_DECODE_QUEUE || target - wallNow > 0.5) {
+        frame.close();
+        recover();
+        return;
+      }
       if (audioContext?.state === 'running') {
+        const contextNow = audioContext.currentTime;
+        const offset = contextNow - wallNow;
+        // currentTime advances in render quanta. Keep one clock mapping across
+        // packets so those steps do not introduce gaps or overlaps in the audio.
+        if (timeline.audioOffset === undefined || Math.abs(offset - timeline.audioOffset) > MAX_AUDIO_CLOCK_DRIFT) {
+          timeline.audioOffset = offset;
+        }
+        const sampleRate = audioContext.sampleRate;
+        const packetStart = Math.round((target + timeline.audioOffset) * sampleRate);
+        const packetEnd = packetStart + Math.round(frame.numberOfFrames / frame.sampleRate * sampleRate);
+        const playAt = Math.max(packetStart, Math.round(contextNow * sampleRate), timeline.audioEnd ?? 0);
+        if (playAt >= packetEnd) {
+          frame.close();
+          return;
+        }
         const buffer = audioContext.createBuffer(frame.numberOfChannels, frame.numberOfFrames, frame.sampleRate);
         for (let channel = 0; channel < frame.numberOfChannels; channel++) {
           frame.copyTo(buffer.getChannelData(channel), { planeIndex: channel, format: 'f32-planar' });
@@ -228,23 +267,34 @@ function configureAudio() {
         sound.connect(volumeGain);
         sounds.add(sound);
         sound.onended = () => sounds.delete(sound);
-        sound.start(Math.max(audioContext.currentTime, audioContext.currentTime + target - performance.now() / 1000));
+        sound.start(playAt / sampleRate, (playAt - packetStart) / sampleRate);
+        timeline.audioEnd = packetEnd;
+      } else {
+        timeline.audioOffset = undefined;
       }
       frame.close();
     },
-    error(error) { stop(); showError(error); },
+    error(error) { if (current === generation) { stop(); showError(error); } },
   });
   audio.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
 }
 
-async function watch() {
-  if (!await checkViewerAccess()) return;
+async function watch(retrying = false) {
+  if (opening || socket) return;
+  clearTimeout(reconnectTimer);
+  opening = true;
+  const current = ++generation;
+  const authorized = await checkViewerAccess();
+  if (current !== generation) return;
+  opening = false;
+  if (!authorized) return;
   if (!window.isSecureContext || !window.VideoDecoder || !window.AudioDecoder) {
     showError(new Error('Secure connection and browser video/audio decoding required'));
     return;
   }
   $('error').hidden = true;
   $('watch').disabled = true;
+  opening = true;
   try {
     if (room && !viewerToken) throw new Error('Viewing link incomplete');
     if (!audioContext) {
@@ -254,13 +304,16 @@ async function watch() {
       volumeGain.gain.value = muted ? 0 : volume;
     }
     audioContext.resume().catch(error => { if (!muted) showError(error); });
-    core = await MediaCore.create();
-    const current = ++generation;
+    const initialized = await MediaCore.create();
+    if (current !== generation) return;
+    core = initialized;
+    opening = false;
     const watchPath = room ? `/watch/${room}` : '/watch';
     socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${watchPath}`,
                            room ? ['gameroom', `token.${viewerToken}`] : []);
     socket.binaryType = 'arraybuffer';
     socket.onopen = () => {
+      if (current !== generation) return;
       $('watch').hidden = true;
       $('pause').disabled = false;
       $('sound').disabled = false;
@@ -268,8 +321,28 @@ async function watch() {
       idle('Waiting for video');
       $('playback-status').textContent = 'Connected';
     };
-    let pending = Promise.resolve();
+    // Rejoining requests a fresh keyframe through the existing read-only
+    // viewer path. Give each Watch action one retry if decode falls behind.
+    const recover = () => {
+      if (current !== generation) return;
+      stop();
+      if (retrying) {
+        showError(new Error('Device cannot keep up with this stream'));
+      } else {
+        $('playback-status').textContent = 'Reconnecting';
+        reconnectTimer = setTimeout(() => watch(true), 250);
+      }
+    };
+    let pending = Promise.resolve(), queuedPackets = 0, queuedBytes = 0;
     socket.onmessage = event => {
+      if (current !== generation) return;
+      const bytes = typeof event.data === 'string' ? event.data.length * 2 : event.data.byteLength;
+      if (queuedPackets >= MAX_PENDING_PACKETS || queuedBytes + bytes > MAX_PENDING_BYTES) {
+        recover();
+        return;
+      }
+      queuedPackets++;
+      queuedBytes += bytes;
       pending = pending.then(async () => {
         if (current !== generation) return;
         if (typeof event.data === 'string') {
@@ -283,34 +356,39 @@ async function watch() {
             $('playback-status').textContent = 'Connected';
           } else if (info.type === 'source') {
             source = info;
-            configureAudio();
+            clipEpoch++;
+            configureAudio(current, recover);
             idle('Waiting for video');
           }
           return;
         }
         const record = core.process(event.data);
         if (record.kind === 1) {
-          await configureVideo(record);
+          await configureVideo(record, current);
           if (current !== generation) return;
+          if (video.decodeQueueSize >= MAX_VIDEO_DECODE_QUEUE) return recover();
           video.decode(new EncodedVideoChunk({ type: record.key ? 'key' : 'delta', timestamp: record.timestamp,
                                               duration: record.duration, data: record.data }));
         } else if (audio) {
+          if (audio.decodeQueueSize >= MAX_AUDIO_DECODE_QUEUE) return recover();
           audio.decode(new EncodedAudioChunk({ type: 'key', timestamp: record.timestamp,
                                               duration: record.duration, data: record.data }));
         }
-      }).catch(error => { if (current === generation) { stop(); showError(error); } });
+        clips.append(record, source, clipEpoch);
+      }).catch(error => { if (current === generation) { stop(); showError(error); } })
+        .finally(() => { queuedPackets--; queuedBytes -= bytes; });
     };
-    socket.onerror = () => showError(new Error('Stream connection failed'));
+    socket.onerror = () => { if (current === generation) showError(new Error('Stream connection failed')); };
     socket.onclose = event => {
       if (current !== generation) return;
       stop();
       checkViewerAccess();
       if (event.code === 1013) showError(new Error('Connection stalled'));
     };
-  } catch (error) { stop(); showError(error); }
+  } catch (error) { if (current === generation) { stop(); showError(error); } }
 }
 
-$('watch').addEventListener('click', watch);
+$('watch').addEventListener('click', () => watch());
 $('pause').addEventListener('click', stop);
 $('sound').addEventListener('click', () => {
   muted = !muted;

@@ -79,18 +79,11 @@ application ID and public key must either both be present or both be absent.
 Other variables, including `DISCORD_BOT_TOKEN`, are omitted.
 Stream passwords are set by relay owners in the presenter. They are not server
 environment settings and are not part of this Secret.
-Set `DISCORD_GUILD_ID` in the Discord Secret to allow members of that server
-to enroll presenters through `/stream` without administrator approval.
-The converter includes it when present. `PUBLIC_URL` must be the server's public
-HTTPS origin. Re-register Discord commands after deploying this version.
-
-For the existing parent workspace test setup, run from that workspace root:
-
-```sh
-./gameroom-server/deploy/kubernetes/env-to-secrets.sh \
-  --output gameroom-server/deploy/kubernetes/secrets.yaml \
-  .env gameroom-server/discord/.env data/control/bootstrap.env
-```
+Set `DISCORD_GUILD_IDS` in the `gameroom-discord` Secret to a comma-separated
+list of Discord server IDs. Members of those servers can enroll through
+`/stream`. For a single-server setup, the server falls back to the legacy
+`DISCORD_GUILD_ID` when the list is empty. The converter writes the effective
+setting. `PUBLIC_URL` must be the server's public HTTPS origin.
 
 The output uses namespace `gameroom`; `--namespace NAME` overrides it. The
 converter accepts single-line assignments, optional `export`, comments, CRLF,
@@ -137,6 +130,11 @@ are controller-specific and are deliberately not tied to one controller here.
 The `/` Prefix route also covers `/control`, `/ingest/...`, `/watch/...`, and
 `/discord/interactions` when enabled.
 
+Password attempt limits use the direct peer address by default. If your ingress
+sets or appends `X-Forwarded-For`, set `TRUSTED_PROXY_NETWORKS` in the ConfigMap
+to the CIDRs of the trusted proxy peers. The server walks the header from the
+proxy toward the client and stops at the first untrusted address.
+
 Startup, readiness, and liveness probes call the pod's HTTP `/health` endpoint.
 The process runs as UID/GID 10001, with a read-only root filesystem, a writable
 PVC at `/app/data`, and a disk-backed temporary volume at `/app/build/tmp`.
@@ -179,9 +177,11 @@ kubectl apply -k overlays/discord
 
 The overlay sets `DISCORD_ENABLED=true` and loads the integration inside the
 same server process. Set the application's Discord interaction endpoint to
-`https://YOUR_HOST/discord/interactions`. Register its commands explicitly for
-the intended guild using the bot project's registration command. Startup never
-registers commands or edits the Discord application.
+`https://YOUR_HOST/discord/interactions`. From the repository root on your
+workstation, run `./discord/register SERVER_ID` for each installed Discord
+server. The script sends the request directly to Discord. The bot posts watch
+links in the channel where the request was made.
+See [command registration](../../discord/README.md#register-discord-commands).
 
 The base sets `DISCORD_ENABLED=false` and needs no Discord credentials.
 To disable it again, apply the base configuration. Both modes use the same

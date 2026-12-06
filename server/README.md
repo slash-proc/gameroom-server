@@ -10,7 +10,10 @@ and a separate `BOT_CONTROL_TOKEN` (external service), with mode 0600. Their
 environment variables override generated values. Sign in at `/admin` with the
 admin token to generate one-use, expiring presenter enrollment tokens. Presenters
 exchange these invitations for saved device credentials. Invitations and device
-tokens are stored as SHA-256 hashes in `enrollments.json` and `devices.json`.
+tokens are stored as SHA-256 hashes in `data/control/identity.sqlite3`.
+The server imports legacy `devices.json` and `enrollments.json` once. SQLite
+commits device creation and invitation redemption together. Keep the complete
+control directory for backup and restoration.
 External bot deployments use the bot service token. The embedded Discord module
 does not need either admin credentials or an external bot service token.
 

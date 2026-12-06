@@ -15,12 +15,26 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from websockets.asyncio.client import connect
 
 from server.app import Broadcast
+from server.control import ControlHub
 from server.core import ROOT
 from tests.media import create_demo, packet, source_info
 
 
 QUALITY = {"host": "10.2.3.4", "app_id": None, "width": 320, "height": 180,
            "fps": 30, "bitrate": 60000, "codec": "h264"}
+
+
+class EnrollmentConfigTests(unittest.TestCase):
+    def test_legacy_guild_and_invalid_guild_list(self):
+        work = ROOT / "build/test-discord"
+        work.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as directory:
+            with patch.dict(os.environ, {"DISCORD_GUILD_ID": "123", "DISCORD_GUILD_IDS": ""}):
+                self.assertEqual(ControlHub(directory, None).discord_guild_ids, {"123"})
+            for value in ("123,", "123, abc", "123,,456"):
+                with self.subTest(value=value), patch.dict(os.environ, {"DISCORD_GUILD_IDS": value}):
+                    with self.assertRaisesRegex(ValueError, "DISCORD_GUILD_IDS"):
+                        ControlHub(directory, None)
 
 
 class PlainHttpTests(unittest.IsolatedAsyncioTestCase):
@@ -83,6 +97,7 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         public = self.key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
         self.environment = patch.dict(os.environ, {"DISCORD_ENABLED": "true", "TLS_ENABLED": "1",
             "DISCORD_APPLICATION_ID": "123456789", "DISCORD_PUBLIC_KEY": public,
+            "DISCORD_GUILD_IDS": "987654321, 987654322", "DISCORD_GUILD_ID": "987654323",
             "CONTROL_DIRECTORY": str(data / "control"), "PUBLIC_URL": "https://watch.example.com"})
         self.environment.start()
         for field in ("GAMEROOM_URL", "DISCORD_BOT_TOKEN", "BOT_CONTROL_TOKEN"):
@@ -113,7 +128,7 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def interaction(self, data, owner="100", interaction_type=2, guild_id=None):
         self.sequence += 1
-        payload = {"type": interaction_type, "id": str(self.sequence), "token": "test-interaction-token",
+        payload = {"type": interaction_type, "id": str(self.sequence), "token": f"test-interaction-{self.sequence}",
                    "application_id": "123456789", "member": {"user": {"id": owner}}, "data": data}
         if guild_id is not None:
             payload["guild_id"] = guild_id
@@ -165,23 +180,25 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.bot.idle(), 5)
         self.assertFalse(self.hub.rooms)
 
-    async def test_stream_enrolls_guild_member_and_continues_without_admin(self):
-        self.hub.discord_guild_id = "987654321"
-        self.bot.pause = lambda _: asyncio.sleep(0.01)
-        reply = await self.interaction({"name": "stream"}, guild_id="987654321")
+    async def enroll_and_stream(self, owner, guild_id):
+        first_call = len(self.transport.calls)
+        reply = await self.interaction({"name": "stream"}, owner=owner, guild_id=guild_id)
+        webhook = f"https://discord.com/api/v10/webhooks/123456789/test-interaction-{self.sequence}"
         self.assertEqual(reply, {"type": 5, "data": {"flags": 64}})
         async with asyncio.timeout(5):
-            while not any("Enrollment token:" in call[2].get("content", "") for call in self.transport.calls):
+            while not any("Enrollment token:" in call[2].get("content", "") for call in self.transport.calls[first_call:]):
                 await asyncio.sleep(0.01)
-        delivery = next(body for method, _, body in self.transport.calls if "Enrollment token:" in body.get("content", ""))
+        method, url, delivery = next(call for call in self.transport.calls[first_call:]
+                                     if "Enrollment token:" in call[2].get("content", ""))
+        self.assertEqual((method, url), ("PATCH", webhook + "/messages/@original"))
         token = delivery["content"].split("```\n", 1)[1].split("\n```", 1)[0]
         self.assertIn("https://watch.example.com", delivery["content"])
         self.assertNotIn(self.hub.admin_token, delivery["content"])
-        self.assertFalse(any(method == "POST" for method, _, _ in self.transport.calls))
+        self.assertFalse(any(method == "POST" for method, _, _ in self.transport.calls[first_call:]))
         async with self.http.post(self.url + "/api/devices", json={"enrollment_token": token}) as response:
             self.assertEqual(response.status, 201)
             device = await response.json()
-        self.assertEqual(self.hub.devices[device["device_id"]]["discord_user_id"], "100")
+        self.assertEqual(self.hub.devices[device["device_id"]]["discord_user_id"], owner)
         async with self.http.post(self.url + "/api/devices", json={"enrollment_token": token}) as response:
             self.assertEqual(response.status, 401)
         control = await connect(self.ws_url + "/control", ssl=self.tls, proxy=None,
@@ -197,14 +214,23 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         await publisher.send(packet(1, self.video[0], 0, 33333, key=True))
         await asyncio.wait_for(self.bot.idle(), 5)
         self.assertFalse(self.bot.enrolling)
-        public = [body for method, _, body in self.transport.calls if method == "POST"]
+        public = [(url, body) for method, url, body in self.transport.calls[first_call:] if method == "POST"]
         self.assertEqual(len(public), 1)
+        self.assertEqual(public[0][0], webhook + "?wait=true")
+        self.assertIn("https://watch.example.com/r/", public[0][1]["components"][0]["components"][0]["url"])
         self.assertNotIn(token, json.dumps(public))
+
+    async def test_stream_enrolls_and_replies_in_each_authorized_guild(self):
+        self.bot.pause = lambda _: asyncio.sleep(0.01)
+        await self.enroll_and_stream("100", "987654321")
+        await self.enroll_and_stream("200", "987654322")
         count = len(self.hub.enrollments)
-        for owner, guild in (("200", "111111111"), ("300", None)):
+        for owner, guild in (("300", "987654323"), ("400", "111111111"), ("500", None)):
             await self.interaction({"name": "stream"}, owner=owner, guild_id=guild)
             await asyncio.wait_for(self.bot.idle(), 5)
+            self.assertIn("authorized Discord server", self.transport.calls[-1][2]["content"])
         self.assertEqual(len(self.hub.enrollments), count, "Other Discord servers and DMs must not issue invitations")
+        self.assertEqual(len([call for call in self.transport.calls if call[0] == "POST"]), 2)
 
     async def test_shared_listener_signatures_and_cleanup(self):
         self.assertIsNotNone(self.bot)

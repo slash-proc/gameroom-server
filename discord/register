@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+from pathlib import Path
+
+from gameroom_discord_bot.register import main
+
+
+main(Path(__file__).resolve().with_name(".env"))

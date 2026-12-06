@@ -206,7 +206,7 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         status, body = await self.api("/api/discord/stream", {"user_id": "200"})
         self.assertEqual(status, 403)
         self.assertEqual(body["error"], "discord_disabled")
-        stored = (Path(self.directory.name) / "control/devices.json").read_text()
+        stored = json.dumps(self.app.control.store.load()[0])
         self.assertNotIn(first["device_token"], stored)
         self.assertNotIn(second["device_token"], stored)
         self.assertIn("token_hash", stored)

@@ -87,7 +87,7 @@ class ViewerFeed:
 
 
 class Broadcast:
-    def __init__(self, token="local-example-relay", web_root=None, on_live=None, on_offline=None,
+    def __init__(self, token="", web_root=None, on_live=None, on_offline=None,
                  *, viewer_queue_bytes=16 * 1024 * 1024, viewer_queue_packets=256,
                  viewer_send_timeout=2.0, viewer_queue_seconds=0.5):
         if min(viewer_queue_bytes, viewer_queue_packets, viewer_send_timeout, viewer_queue_seconds) <= 0:
@@ -95,6 +95,7 @@ class Broadcast:
         self.token = token
         self.web_root = Path(web_root or ROOT / "web")
         self.publisher = None
+        self.ended = False
         self.viewers = set()
         self.feeds = {}
         self.viewer_queue_bytes = viewer_queue_bytes
@@ -153,11 +154,15 @@ class Broadcast:
             "/admin.js": ("admin.js", "text/javascript"),
             "/admin.css": ("admin.css", "text/css"),
             "/player.js": ("player.js", "text/javascript"),
+            "/clips.js": ("clips.js", "text/javascript"),
+            "/clip-worker.js": ("clip-worker.js", "text/javascript"),
             "/appearance.js": ("appearance.js", "text/javascript"),
             "/core.js": ("core.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),
             "/core.wasm": ("core.wasm", "application/wasm"),
             "/vendor/htmx.min.js": ("vendor/htmx.min.js", "text/javascript"),
+            "/vendor/mediabunny.min.mjs": ("vendor/mediabunny.min.mjs", "text/javascript"),
+            "/vendor/MEDIABUNNY-LICENSE": ("vendor/MEDIABUNNY-LICENSE", "text/plain"),
         }
         if path not in routes:
             return self.response(404, "Not found", "text/plain")
@@ -199,6 +204,9 @@ class Broadcast:
             self.ready.discard(connection)
 
     async def ingest(self, connection):
+        if self.ended:
+            await connection.close(1000, "Stream ended")
+            return
         if self.publisher is not None:
             await connection.close(1013, "A source is already connected")
             return
@@ -211,6 +219,8 @@ class Broadcast:
             await self.notify(json.dumps(self.info))
             LOG.info("Source connected: %s", self.info["source"])
             async for packet in connection:
+                if self.ended:
+                    break
                 if not isinstance(packet, bytes):
                     raise ValueError("Only binary media is accepted after the source description")
                 info = core.process(packet)
@@ -222,6 +232,8 @@ class Broadcast:
                     live = True
                     if self.on_live:
                         await self.on_live()
+                if self.ended:
+                    break
                 for viewer in tuple(self.viewers):
                     if viewer not in self.ready:
                         if info["kind"] != 1 or not info["key"]:
@@ -239,12 +251,16 @@ class Broadcast:
             self.publisher = None
             self.info = None
             self.ready.clear()
-            await self.notify(json.dumps({"type": "offline"}))
-            if self.on_offline:
-                await self.on_offline()
+            if not self.ended:
+                await self.notify(json.dumps({"type": "offline"}))
+                if self.on_offline:
+                    await self.on_offline()
             LOG.info("Source disconnected")
 
     async def watch(self, connection):
+        if self.ended:
+            await connection.close(1000, "Stream ended")
+            return
         self.viewers.add(connection)
         feed = ViewerFeed(self, connection)
         self.feeds[connection] = feed
@@ -262,6 +278,11 @@ class Broadcast:
         finally:
             self.remove_viewer(connection, feed)
             await feed.stop()
+
+    async def close_connections(self):
+        connections = tuple(self.viewers) + ((self.publisher,) if self.publisher else ())
+        await asyncio.gather(*(asyncio.wait_for(connection.close(1000, "Stream ended"), 2)
+                               for connection in connections), return_exceptions=True)
 
     async def handler(self, connection):
         path = urlsplit(connection.request.path).path
@@ -283,7 +304,7 @@ async def main():
     parser.add_argument("--port", type=int, default=18443)
     parser.add_argument("--certificates", default=os.environ.get("TLS_DIRECTORY", "data/tls"))
     args = parser.parse_args()
-    app = Broadcast(os.environ.get("RELAY_TOKEN", "local-example-relay"))
+    app = Broadcast(os.environ.get("RELAY_TOKEN", ""))
     server = await app.start(args.host, args.port, args.certificates)
     scheme = "https" if os.environ.get("TLS_ENABLED", "1").lower() in ("1", "true", "yes") else "http"
     LOG.info("Viewer: %s://localhost:%d", scheme, args.port)

@@ -28,6 +28,15 @@ async def no_horizontal_overflow(page):
     assert dimensions['body'] <= dimensions['viewport'] + 1, dimensions
 
 
+async def playback_labels_clear_of_video(page):
+    screen = await page.locator('#screen').bounding_box()
+    assert screen is not None
+    for selector in ('#stream-badge', '#playback-status', '#picture-size'):
+        label = await page.locator(selector).bounding_box()
+        assert label is not None, selector
+        assert label['y'] >= screen['y'] + screen['height'] - 1, (selector, screen, label)
+
+
 async def main():
     from tests.viewer_fixture import create_room, unlock
     directory = Path('/app/build/browser/appearance')
@@ -72,11 +81,13 @@ async def main():
                 await page.wait_for_timeout(200)
                 colors[theme] = await page.evaluate('getComputedStyle(document.body).backgroundColor')
                 await no_horizontal_overflow(page)
+                await playback_labels_clear_of_video(page)
                 await page.screenshot(path=str(directory / f'{theme}-desktop.png'), full_page=True)
                 await page.set_viewport_size({'width': 390, 'height': 844})
                 await no_horizontal_overflow(page)
                 assert await page.locator('#theme-select').is_visible()
                 assert await page.locator('#watch').is_visible()
+                await playback_labels_clear_of_video(page)
                 await page.screenshot(path=str(directory / f'{theme}-mobile.png'), full_page=True)
                 await page.set_viewport_size({'width': 1440, 'height': 1100})
             assert len(set(colors.values())) == 4, colors
@@ -111,6 +122,20 @@ async def main():
                         await asyncio.sleep(0.01)
                 await page.locator('#watch').click()
                 await page.wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
+                await playback_labels_clear_of_video(page)
+                await page.locator('#fullscreen').click()
+                await page.wait_for_function("document.fullscreenElement?.id === 'screen'")
+                # Fullscreen paints only this subtree. Playwright visibility
+                # alone also counts elements laid out behind the fullscreen layer.
+                assert await page.evaluate("""() => {
+                  const screen = document.fullscreenElement;
+                  return screen?.id === 'screen' &&
+                    !screen.querySelector('#stream-badge, #playback-status, #picture-size');
+                }""")
+                await page.screenshot(path=str(directory / 'fullscreen-live.png'))
+                await page.evaluate('document.exitFullscreen()')
+                await page.wait_for_function('document.fullscreenElement === null')
+                await playback_labels_clear_of_video(page)
                 await page.locator('#sound').click()
                 await page.evaluate('window.__appearanceSocket = window.__fpsSocket')
                 before = await snapshot(page)
@@ -168,6 +193,7 @@ async def main():
                       'invalid_preferences_fallback': True, 'denied_storage_usable': True,
                       'keyboard_theme_selection': True, 'wide_layout_expands_player': True,
                       'live_video_and_audio_continue': True, 'same_media_websocket': True,
+                      'playback_labels_outside_video': True, 'fullscreen_has_no_labels': True,
                       'password_prompt': True, 'wrong_password_rejected': True, 'discord_bypass': True,
                       'page_errors': errors}
             (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

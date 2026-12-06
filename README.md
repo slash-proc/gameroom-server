@@ -16,16 +16,18 @@ their streams. Pending invitations and device identities persist in
 one hour and use Secure, HttpOnly cookies. Serve the admin page over HTTPS.
 
 For unattended Discord enrollment, set `DISCORD_ENABLED=true`, the application
-ID/public key, `DISCORD_GUILD_ID`, and `PUBLIC_URL`. Any member invoking
-`/stream` in that Discord server can receive a private, one-use invitation
-valid for ten minutes. Redeeming it also links the presenter to that Discord
-account. The command waits up to five minutes for the presenter to connect,
-then continues with saved settings/a preset or the existing settings form.
-No administrator approval is required. Other servers and DMs cannot issue
-invitations. Existing manually enrolled presenters can use `/linkrelay`.
+ID/public key, `PUBLIC_URL`, and `DISCORD_GUILD_IDS` as a comma-separated list
+of Discord server IDs. Members invoking `/stream` in an authorized server can
+receive a private, one-use invitation valid for ten minutes. Redeeming it also
+links the presenter to that Discord account. The command waits up to five
+minutes for the presenter to connect, then continues with saved settings, a
+preset, or the existing settings form.
+The watch link is posted in the channel where the request was made. Existing
+manually enrolled presenters can use `/linkrelay`. The server uses the legacy
+`DISCORD_GUILD_ID` as a fallback when `DISCORD_GUILD_IDS` is empty.
 
-After deploying this version, run the existing explicit command registration
-step to update Discord's command list. Startup does not change registered commands.
+After deploying this version, run `./discord/register SERVER_ID` to update
+[Discord's command list](discord/README.md#register-discord-commands).
 
 Each stream owner sets **Stream password** in the presenter. Ordinary viewing
 links require that password. The server stores a salted scrypt hash, and a
@@ -60,6 +62,16 @@ local Playback FPS selector offers Source (default), 120, 60 and 30 fps. This
 skips displayed frames after decoding; incoming bandwidth, audio and the source
 quality stay unchanged.
 
+Clipping starts off in each watch tab. Enable **Clipping**, choose a duration
+within **Buffered**, and select **Save clip** to download an MP4 with the source
+video and audio. The duration buttons download a clip immediately when that
+much footage has buffered. **Everything** downloads the full buffer. The file
+starts at the preceding available keyframe, so it
+can run longer than the requested duration. The rolling buffer lives in the
+browser's origin-private file system, is capped at up to 512 MiB per tab, and
+discards the oldest footage as it fills. **Browser storage** shows estimated
+site-wide usage and quota. Turning clipping off clears that tab's buffer.
+
 ## Player appearance
 
 The watch page contains the player and a stream-details sidebar on desktop,
@@ -91,26 +103,76 @@ docker compose up --build -d server
 
 The listener is available at `https://localhost:18443`. Use a native Gameroom
 client to enroll and start a stream, then open its private viewing link. The root
-page is also served and asks for a stream link. `LEGACY_VIEWER_ENABLED=1` retains
-the compatibility `/ingest` path; anonymous `/watch` is always disabled.
+page is also served and asks for a stream link. Legacy ingest is off by default.
+Set `LEGACY_VIEWER_ENABLED=1` and a private `RELAY_TOKEN` to use it.
 
 On first startup, `data/control/bootstrap.env` contains the admin token and a
 separate bot service token. TLS certificates, invitations, and device identities are
-persisted under `data/tls` and `data/control`. Set `PUBLIC_URL` to a public HTTPS
+persisted under `/app/data` in the Compose volume. Read the initial admin token
+locally with `docker compose exec server cat /app/data/control/bootstrap.env`.
+Set `PUBLIC_URL` to a public HTTPS
 origin before sharing links outside the local example. See
 [configuration and controls](server/README.md) for credential and room behavior.
 
-In the original integration workspace, the parent Compose file is a development
-harness that keeps data in the parent `data/` directory. This repository's
-Compose file uses its own `data/` directory by default. To reuse an
-existing directory, set `GAMEROOM_SERVER_DATA` to its absolute host path. Do not
-start both listeners on the same host port at once.
+Fresh Compose installs use the `gameroom-data` volume. For an existing bind
+mount, set `GAMEROOM_SERVER_DATA=./data` in this project's `.env` before upgrading
+or supply its absolute path. The directory must be writable by container UID and
+GID 10001, including the existing `control/` and `tls/` contents. Back up
+`control/` before upgrading. The server imports the two legacy JSON files into
+`identity.sqlite3` on first startup and uses SQLite for subsequent writes.
+
+On a Docker installation where the former container owned the files, prepare
+that bind mount while the server is stopped:
+
+```sh
+docker compose build server
+docker compose run --rm --no-deps --user 0:0 server \
+  chown -R 10001:10001 /app/data/control /app/data/tls
+```
+
+## Test publisher
+
+The test publisher loops a generated test pattern and stereo tone through the
+same invitation, presenter control, and media connections as the native relay.
+Create a one-use presenter invitation in [local admin](https://localhost:18443/admin),
+then run:
+
+```sh
+docker compose --profile test build tests
+mkdir -p build/publisher
+docker compose cp server:/app/data/tls/localhost.crt build/publisher/localhost.crt
+docker compose --profile test run --rm --user "$(id -u):$(id -g)" publisher --enroll
+```
+
+Paste the invitation at the prompt. Open the printed watch link and enter its
+stream password. The room runs while the publisher is connected. On subsequent
+runs, omit `--enroll` to reuse the saved device credentials. Use
+`--codec h264`, `--codec hevc`, or `--codec av1` to switch the test stream.
+
+To test a deployed server, create a dedicated presenter invitation on that
+server and use its HTTPS origin and a separate credential file:
+
+```sh
+docker compose --profile test run --rm --user "$(id -u):$(id -g)" publisher \
+  --server https://gameroom.example.com --device-file build/publisher/deployed.json --enroll
+```
+
+This uses the deployed server's public ingress and the normal private-room
+flow. It needs no Sunshine host or additional services on the target server.
 
 ## Verify
 
 ```sh
 docker compose --profile test build tests browser
 docker compose --profile test run --no-deps --rm tests
+```
+
+Verify clipping with a generated stream, a real browser download, and FFmpeg
+playback and seek checks. MP4 files and screenshots go in `build/browser/clips`.
+
+```sh
+docker compose --profile test build browser
+docker compose --profile test run --no-deps --rm browser python tests/clips_browser.py
 ```
 
 The checks cover the actual WASM module, encoded H.264/HEVC/AV1 and Opus,
@@ -157,6 +219,13 @@ It also runs an isolated source/server, with screenshots and results in
 `build/browser/appearance`.
 
 ## Contract and source
+
+Python owns HTTP, permissions, and room state in `server/`. Durable records
+live behind `server/storage.py`, while active rooms and sockets stay in memory.
+`core/` builds the Rust WASM media parser used by the server and browser. It
+shares codec handling across both environments. `web/` owns browser APIs,
+decoding, and playback scheduling. `discord/` is the optional interaction
+adapter and uses the same server controls as local presenters.
 
 The canonical cross-project contract is [PROTOCOL.md](PROTOCOL.md). The presenter
 consumes its messages and HTTP API. This repository includes every source

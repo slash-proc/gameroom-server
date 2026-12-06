@@ -36,12 +36,21 @@ window.VideoDecoder = class extends NativeVideoDecoder {
     }});
   }
   decode(chunk) { window.__fpsStats.inputs++; super.decode(chunk); }
+  get decodeQueueSize() {
+    return window.__fpsSocket === window.__overloadedSocket ? 100 : super.decodeQueueSize;
+  }
 };
 const NativeAudioDecoder = window.AudioDecoder;
 window.AudioDecoder = class extends NativeAudioDecoder {
   constructor(options) {
     super({...options, output(frame) { window.__fpsStats.audio++; options.output(frame); }});
   }
+};
+const createGain = AudioContext.prototype.createGain;
+AudioContext.prototype.createGain = function(...args) {
+  const gain = createGain.apply(this, args);
+  window.__playbackGain = gain;
+  return gain;
 };
 const draw = CanvasRenderingContext2D.prototype.drawImage;
 CanvasRenderingContext2D.prototype.drawImage = function(...args) {
@@ -74,6 +83,32 @@ async def measure(pages, seconds=3):
     after = await asyncio.gather(*(snapshot(page) for page in pages))
     return [{key: end[key] - start[key] for key in ('inputs', 'outputs', 'draws', 'audio')}
             for start, end in zip(before, after)]
+
+
+async def measure_tone(page):
+    return await page.evaluate("""async () => {
+      const gain = window.__playbackGain;
+      const analyser = gain.context.createAnalyser();
+      analyser.fftSize = 32768;
+      gain.connect(analyser);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 750));
+        const samples = new Float32Array(analyser.fftSize);
+        analyser.getFloatTimeDomainData(samples);
+        const count = gain.context.sampleRate / 2;
+        const step = 2 * Math.PI * 440 / gain.context.sampleRate;
+        let energy = 0, real = 0, imaginary = 0;
+        for (let i = 0; i < count; i++) {
+          const sample = samples[samples.length - count + i];
+          energy += sample * sample;
+          real += sample * Math.cos(i * step);
+          imaginary += sample * Math.sin(i * step);
+        }
+        return {rms: Math.sqrt(energy / count), tonePower: 2 * (real ** 2 + imaginary ** 2) / (count * energy)};
+      } finally {
+        gain.disconnect(analyser);
+      }
+    }""")
 
 
 async def main():
@@ -117,6 +152,8 @@ async def main():
                 assert 0.9 < limited['inputs'] / full['inputs'] < 1.1, (limited, full)
                 assert limited['audio'] > 200 and full['audio'] > 200, (limited, full)
                 assert full['draws'] > 140, full
+                tone = await measure_tone(pages[0])
+                assert tone['rms'] > 0.04 and tone['tonePower'] > 0.9, tone
                 # Choosing Source takes effect without a new WebSocket or audio restart.
                 await pages[0].locator('#playback-fps').select_option('0')
                 await asyncio.sleep(0.3)
@@ -127,6 +164,14 @@ async def main():
                 await pages[0].evaluate('() => { const end = performance.now() + 250; while (performance.now() < end) {} }')
                 recovered, _ = await measure(pages, 1)
                 assert recovered['draws'] > 35, recovered
+                # Sustained decoder backlog closes only this viewer. Rejoining
+                # goes through the normal keyframe gate and resumes rendering.
+                await pages[0].evaluate('window.__overloadedSocket = window.__fpsSocket')
+                await pages[0].wait_for_function("""
+                    window.__fpsSocket !== window.__overloadedSocket &&
+                    document.getElementById('screen').classList.contains('playing')
+                """, timeout=10000)
+                assert await pages[1].locator('#screen').evaluate("screen => screen.classList.contains('playing')")
                 # Another browser context keeps its own preference.
                 assert await pages[1].locator('#playback-fps').input_value() == '0'
                 await pages[0].locator('#playback-fps').select_option('30')
@@ -147,9 +192,9 @@ async def main():
                 await pages[0].evaluate('window.__fpsSocket.onclose({code: 1013})')
                 assert await pages[0].locator('#error').text_content() == 'Connection stalled'
                 assert not errors, errors
-                result = {'source_fps': 60, 'limited_30': limited, 'source': full,
+                result = {'source_fps': 60, 'limited_30': limited, 'source': full, 'live_440_hz_tone': tone,
                           'switched_to_source': unlimited, 'independent_viewers': True,
-                          'recovered_after_stall': recovered, 'laggard_reconnect_message': True,
+                          'recovered_after_stall': recovered, 'decoder_backlog_rejoined': True, 'laggard_reconnect_message': True,
                           'preference_persists': True, 'decoded_frames_released': True, 'page_errors': errors}
                 (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
                 print(json.dumps(result, indent=2), flush=True)

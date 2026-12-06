@@ -13,6 +13,8 @@ from urllib.parse import parse_qs, urlsplit
 from aiohttp import web
 from websockets.exceptions import ConnectionClosed
 
+from .storage import IdentityStore
+
 
 class ApiError(Exception):
     def __init__(self, status, code, message, **extra):
@@ -51,10 +53,8 @@ class ControlHub:
     def __init__(self, directory, web_root):
         self.directory, self.web_root = Path(directory), web_root
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.database = self.directory / "devices.json"
-        self.devices = json.loads(self.database.read_text()) if self.database.exists() else {}
-        self.enrollment_database = self.directory / "enrollments.json"
-        self.enrollments = json.loads(self.enrollment_database.read_text()) if self.enrollment_database.exists() else {}
+        self.store = IdentityStore(self.directory)
+        self.devices, self.enrollments = self.store.load()
         self.rooms, self.codes = {}, {}
         bootstrap_path = self.directory / "bootstrap.env"
         stored = dict(line.split("=", 1) for line in bootstrap_path.read_text().splitlines() if "=" in line) if bootstrap_path.exists() else {}
@@ -64,9 +64,17 @@ class ControlHub:
         self.public_url = os.environ.get("PUBLIC_URL", "").rstrip("/")
         if self.public_url and (urlsplit(self.public_url).scheme != "https" or urlsplit(self.public_url).path not in ("", "/")):
             raise ValueError("PUBLIC_URL must be an HTTPS origin")
-        self.discord_guild_id = os.environ.get("DISCORD_GUILD_ID", "")
-        if self.discord_guild_id and (not self.discord_guild_id.isascii() or not self.discord_guild_id.isdigit() or len(self.discord_guild_id) > 32):
-            raise ValueError("DISCORD_GUILD_ID must be a Discord server ID")
+        guild_setting = "DISCORD_GUILD_IDS"
+        configured_guilds = os.environ.get(guild_setting, "")
+        if configured_guilds:
+            guild_ids = configured_guilds.split(",")
+        else:
+            guild_setting = "DISCORD_GUILD_ID"
+            legacy_guild = os.environ.get(guild_setting, "")
+            guild_ids = [legacy_guild] if legacy_guild else []
+        self.discord_guild_ids = frozenset(guild.strip(" \t") for guild in guild_ids)
+        if any(not guild.isascii() or not guild.isdigit() or len(guild) > 32 for guild in self.discord_guild_ids):
+            raise ValueError(f"{guild_setting} must contain valid Discord server IDs")
 
     @staticmethod
     def write_private(path, value):
@@ -77,9 +85,13 @@ class ControlHub:
         os.chmod(temporary, 0o600)
         temporary.replace(path)
 
+    @staticmethod
+    def device_records(devices):
+        return {key: {field: value for field, value in device.items() if field not in
+                      ("socket", "room_id", "origin", "transition")} for key, device in devices.items()}
+
     def persist(self):
-        serializable = {key: {field: value for field, value in device.items() if field not in ("socket", "room_id", "origin")} for key, device in self.devices.items()}
-        self.write_private(self.database, json.dumps(serializable, indent=2))
+        self.store.save(devices=self.device_records(self.devices))
 
     @staticmethod
     def bearer(request):
@@ -97,24 +109,35 @@ class ControlHub:
                 return device
         raise ApiError(401, "unauthorized", "A valid relay token is required")
 
-    def persist_enrollments(self):
-        self.write_private(self.enrollment_database, json.dumps(self.enrollments, indent=2))
+    def revoke_enrollment(self, identifier):
+        record = self.enrollments.get(identifier)
+        if record is None:
+            raise ApiError(404, "enrollment_not_found", "Enrollment not found")
+        enrollments = self.enrollments | {identifier: record | {"revoked_at": int(time.time())}}
+        self.store.save(enrollments=enrollments)
+        self.enrollments = enrollments
 
-    def issue_enrollment(self, name, expires_in=86400):
+    def issue_enrollment(self, name, expires_in=86400, *, discord_user_id=None, discord_guild_id=None):
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
             raise ApiError(400, "invalid_name", "Name this presenter (up to 80 characters)")
         if type(expires_in) is not int or not 300 <= expires_in <= 604800:
             raise ApiError(400, "invalid_expiry", "Expiry must be between five minutes and seven days")
         now = int(time.time())
-        self.enrollments = {key: record for key, record in self.enrollments.items()
-                            if record["expires_at"] > now - 7 * 86400}
-        if len(self.enrollments) >= 1000:
+        enrollments = {key: record.copy() for key, record in self.enrollments.items()
+                       if record["expires_at"] > now - 7 * 86400}
+        if len(enrollments) >= 1000:
             raise ApiError(409, "enrollment_limit", "Enrollment limit reached")
         identifier, token = secrets.token_hex(16), secrets.token_urlsafe(32)
         record = {"id": identifier, "name": name.strip(), "created_at": now,
                   "expires_at": now + expires_in, "token_hash": digest(token)}
-        self.enrollments[identifier] = record
-        self.persist_enrollments()
+        if discord_user_id is not None:
+            for invitation in enrollments.values():
+                if invitation.get("discord_user_id") == discord_user_id and not invitation.get("used_at"):
+                    invitation["revoked_at"] = now
+            record.update(discord_user_id=discord_user_id, discord_guild_id=discord_guild_id)
+        enrollments[identifier] = record
+        self.store.save(enrollments=enrollments)
+        self.enrollments = enrollments
         return {key: value for key, value in record.items() if key != "token_hash"} | {"enrollment_token": token}
 
     def enroll(self, token):
@@ -129,32 +152,43 @@ class ControlHub:
         if not record or record.get("used_at") or record.get("revoked_at") or record["expires_at"] <= time.time():
             raise ApiError(401, "invalid_enrollment", "Enrollment token is invalid, expired, or already used")
         device_id, device_token = secrets.token_hex(16), secrets.token_urlsafe(32)
-        # Consume before issuing credentials. There is no await in this exchange;
-        # concurrent requests cannot redeem the same invitation twice.
-        record.update(used_at=int(time.time()), device_id=device_id)
-        self.persist_enrollments()
-        self.devices[device_id] = {"id": device_id, "name": record["name"], "token_hash": digest(device_token),
-                                   "allow_discord": True, "presets": []}
-        if record.get("discord_user_id"):
-            user_id = record["discord_user_id"]
+        consumed = record | {"used_at": int(time.time()), "device_id": device_id}
+        device = {"id": device_id, "name": record["name"], "token_hash": digest(device_token),
+                  "allow_discord": True, "presets": []}
+        devices = self.device_records(self.devices)
+        user_id = record.get("discord_user_id")
+        if user_id:
+            device["discord_user_id"] = user_id
+            for other in devices.values():
+                if other.get("discord_user_id") == user_id:
+                    other.pop("discord_user_id")
+        devices[device_id] = device
+        self.store.save(devices=devices, enrollments=self.enrollments | {record["id"]: consumed})
+        self.enrollments[record["id"]] = consumed
+        if user_id:
             for other in self.devices.values():
                 if other.get("discord_user_id") == user_id:
                     other.pop("discord_user_id")
-            self.devices[device_id]["discord_user_id"] = user_id
-        self.persist()
+        self.devices[device_id] = device
         return {"device_id": device_id, "device_token": device_token}
 
     async def revoke_device(self, device_id):
         device = self.devices.get(device_id)
         if not device:
             raise ApiError(404, "device_not_found", "Presenter not found")
+        remaining = self.device_records(self.devices)
+        del remaining[device_id]
+        self.store.save(devices=remaining)
         device["revoked"] = True
-        await self.stop(device, send_command=False)
+        del self.devices[device_id]
+        room = self.remove_room(device)
+        if room:
+            await room["broadcast"].close_connections()
         if device.get("socket"):
-            await device["socket"].close(1008, "Presenter access revoked")
+            with contextlib.suppress(TimeoutError, ConnectionClosed):
+                async with asyncio.timeout(2):
+                    await device["socket"].close(1008, "Presenter access revoked")
         self.codes = {key: value for key, value in self.codes.items() if value["device_id"] != device_id}
-        self.devices.pop(device_id, None)
-        self.persist()
 
     def discord_enrollment(self, user_id, guild_id):
         self.require_enrollment_guild(guild_id)
@@ -162,20 +196,16 @@ class ControlHub:
             raise ApiError(503, "public_url_required", "Set PUBLIC_URL before enabling Discord presenter enrollment")
         if not isinstance(user_id, str) or not user_id.isascii() or not user_id.isdigit() or len(user_id) > 32:
             raise ApiError(400, "invalid_user", "Expected a Discord user ID")
-        for record in self.enrollments.values():
-            if record.get("discord_user_id") == user_id and not record.get("used_at"):
-                record["revoked_at"] = int(time.time())
-        invitation = self.issue_enrollment(f"Discord {user_id}", 600)
-        self.enrollments[invitation["id"]].update(discord_user_id=user_id, discord_guild_id=guild_id)
-        self.persist_enrollments()
+        invitation = self.issue_enrollment(f"Discord {user_id}", 600,
+                                           discord_user_id=user_id, discord_guild_id=guild_id)
         return {"status": "enrollment_required", "enrollment_token": invitation["enrollment_token"],
                 "expires_at": invitation["expires_at"], "server_url": self.public_url}
 
     def require_enrollment_guild(self, guild_id):
-        if not self.discord_guild_id:
-            raise ApiError(403, "discord_enrollment_disabled", "Set DISCORD_GUILD_ID to enable Discord presenter enrollment")
-        if guild_id != self.discord_guild_id:
-            raise ApiError(403, "wrong_guild", "Use the configured Discord server to enroll a presenter")
+        if not self.discord_guild_ids:
+            raise ApiError(403, "discord_enrollment_disabled", "Set DISCORD_GUILD_IDS to enable Discord presenter enrollment")
+        if not isinstance(guild_id, str) or guild_id not in self.discord_guild_ids:
+            raise ApiError(403, "wrong_guild", "Enroll from an authorized Discord server")
 
     @staticmethod
     def authenticate_viewer(room, token):
@@ -198,8 +228,9 @@ class ControlHub:
         if not socket:
             raise ApiError(409, "relay_offline", "Open Gameroom and connect this relay first")
         try:
-            await socket.send(json.dumps(value))
-        except ConnectionClosed:
+            async with asyncio.timeout(2):
+                await socket.send(json.dumps(value))
+        except (ConnectionClosed, TimeoutError):
             raise ApiError(409, "relay_offline", "The relay disconnected")
 
     async def state(self, device, room):
@@ -216,16 +247,18 @@ class ControlHub:
         return result
 
     async def live(self, room):
-        if room["status"] == "stopped":
+        device = self.devices.get(room["device_id"])
+        if room["status"] == "stopped" or device is None:
             return
         room["status"] = "live"
         room.pop("error", None)
-        await self.state(self.devices[room["device_id"]], room)
+        await self.state(device, room)
 
     async def offline(self, room):
-        if room["status"] not in ("stopped", "error"):
+        device = self.devices.get(room["device_id"])
+        if device and room["status"] not in ("stopped", "error"):
             room["status"] = "starting"
-            await self.state(self.devices[room["device_id"]], room)
+            await self.state(device, room)
 
     def new_room(self, device):
         from .app import Broadcast
@@ -240,42 +273,63 @@ class ControlHub:
         device["room_id"] = room_id
         return room
 
-    async def stop(self, device, send_command=True):
-        room = self.rooms.get(device.pop("room_id", None))
-        if send_command:
-            await self.send(device, {"type": "command", "action": "stop", "request_id": secrets.token_hex(12)})
-        if not room:
-            return {"status": "stopped"}
+    def remove_room(self, device):
+        room = self.rooms.pop(device.pop("room_id", None), None)
+        if room is None:
+            return None
         room["status"] = "stopped"
         room["token_hash"] = ""
         room["discord_token_hash"] = ""
         room["watch_url"] = ""
         room["discord_watch_url"] = ""
-        broadcast = room["broadcast"]
-        connections = tuple(broadcast.viewers) + ((broadcast.publisher,) if broadcast.publisher else ())
-        await asyncio.gather(*(connection.close(1000, "Stream ended") for connection in connections), return_exceptions=True)
-        await self.state(device, room)
-        self.rooms.pop(room["id"], None)
-        return self.room_state(room)
+        room["broadcast"].ended = True
+        return room
+
+    async def stop(self, device, send_command=True):
+        async with device.setdefault("transition", asyncio.Lock()):
+            room = self.remove_room(device)
+            if room is None:
+                return {"status": "stopped"}
+            operations = [room["broadcast"].close_connections()]
+            if send_command:
+                operations.append(self.send(device, {"type": "command", "action": "stop",
+                                                     "request_id": secrets.token_hex(12)}))
+            await asyncio.gather(*operations, return_exceptions=True)
+            await self.state(device, room)
+            return self.room_state(room)
 
     async def start(self, device, chosen, save_settings=False, action="start", request_id=None):
         chosen = settings(chosen)
-        if not device.get("socket"):
+        async with device.setdefault("transition", asyncio.Lock()):
+            return await self.start_room(device, chosen, save_settings, action, request_id)
+
+    async def start_room(self, device, chosen, save_settings, action, request_id):
+        if device.get("revoked") or not device.get("socket"):
             raise ApiError(409, "relay_offline", "Open Gameroom and connect this relay first")
+        updated = device | {"settings": chosen}
+        if save_settings:
+            updated["saved_settings"] = chosen
+        else:
+            updated.pop("saved_settings", None)
+        self.store.save(devices=self.device_records(self.devices | {device["id"]: updated}))
+        device.update(updated)
+        if not save_settings:
+            device.pop("saved_settings", None)
         room = self.rooms.get(device.get("room_id"))
-        if room is None or room["status"] == "stopped":
+        if room is None:
             room = self.new_room(device)
         room["status"] = "starting"
         room.pop("error", None)
-        device["settings"] = chosen
-        if save_settings:
-            device["saved_settings"] = chosen
-        else:
-            device.pop("saved_settings", None)
-        self.persist()
         room["request_id"] = request_id or secrets.token_hex(12)
-        await self.send(device, {"type": "command", "action": action, "request_id": room["request_id"],
-                                 "room_id": room["id"], "settings": chosen, "save_settings": bool(save_settings)})
+        try:
+            await self.send(device, {"type": "command", "action": action, "request_id": room["request_id"],
+                                     "room_id": room["id"], "settings": chosen, "save_settings": bool(save_settings)})
+        except (ApiError, asyncio.CancelledError):
+            self.remove_room(device)
+            await room["broadcast"].close_connections()
+            raise
+        if room["status"] == "stopped":
+            raise ApiError(409, "stream_stopped", "The stream was stopped")
         await self.state(device, room)
         return self.room_state(room)
 
@@ -343,7 +397,9 @@ class ControlHub:
             record = self.codes.pop(code.upper().replace("-", ""), None)
             if not record or record["expires"] < time.monotonic():
                 raise ApiError(400, "invalid_code", "This linking code is invalid or expired")
-            device = self.devices[record["device_id"]]
+            device = self.devices.get(record["device_id"])
+            if not device:
+                raise ApiError(400, "invalid_code", "This linking code is invalid or expired")
             if device.get("discord_user_id") not in (None, user_id):
                 # Only a new code generated locally can intentionally relink a device.
                 device.pop("discord_user_id", None)
@@ -380,7 +436,7 @@ class ControlHub:
             raise ApiError(409, "settings_required", "Choose stream settings before starting", settings=device.get("settings"))
         save = body.get("save_settings") if "save_settings" in body else bool(device.get("saved_settings"))
         await self.start(device, chosen, save is True)
-        return self.room_state(self.room(device["room_id"]), discord=True)
+        return self.room_state(self.room(device.get("room_id")), discord=True)
 
     async def viewer_password(self, device, password):
         from .viewers import password_digest, password_matches, password_bytes

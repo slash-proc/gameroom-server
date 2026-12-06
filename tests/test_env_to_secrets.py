@@ -69,6 +69,21 @@ class SecretConversionTests(unittest.TestCase):
         self.assertNotIn("RELAY_ENROLLMENT_PASSWORD", self.output.read_text())
         self.assertNotIn("quoted", result.stdout + result.stderr)
 
+    def test_discord_guild_list_takes_precedence(self):
+        source = self.env("guilds.env", "ADMIN_TOKEN=test-token\nDISCORD_APPLICATION_ID=123\n"
+                          f"DISCORD_PUBLIC_KEY={'ab' * 32}\n"
+                          'DISCORD_GUILD_ID=456\nDISCORD_GUILD_IDS="789, 1011"\n')
+        result = self.run_converter(source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.documents()[1]["values"], {
+            "DISCORD_APPLICATION_ID": "123", "DISCORD_PUBLIC_KEY": "ab" * 32,
+            "DISCORD_GUILD_IDS": "789, 1011",
+        })
+        source.write_text(source.read_text().replace("789, 1011", "789,"))
+        result = self.run_converter(source)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.documents()[1]["values"]["DISCORD_GUILD_IDS"], "789, 1011")
+
     def test_assignments_are_literal_and_filename_is_not_an_awk_assignment(self):
         self.env("credentials=file.env", "ADMIN_TOKEN=$(touch executed)\n")
         result = self.run_converter("credentials=file.env")

@@ -87,8 +87,9 @@ class ViewerAccessTests(unittest.IsolatedAsyncioTestCase):
             await self.watch(cookie=cookie)
         async with await self.login("replacement-password") as response:
             self.assertEqual(response.status, 200)
-        self.assertNotIn(PASSWORD, self.server.hub.database.read_text())
-        self.assertNotIn("replacement-password", self.server.hub.database.read_text())
+        stored = json.dumps(self.server.hub.store.load()[0])
+        self.assertNotIn(PASSWORD, stored)
+        self.assertNotIn("replacement-password", stored)
 
     async def test_discord_token_bypasses_only_its_room_and_is_never_sent_to_relay(self):
         self.room["status"] = "live"
@@ -130,7 +131,7 @@ class ViewerAccessTests(unittest.IsolatedAsyncioTestCase):
         async with self.http.post(target, json={"enrollment_token": invitation["enrollment_token"]}) as response:
             self.assertEqual(response.status, 201)
             device = await response.json()
-        self.assertNotIn(device["device_token"], self.server.hub.database.read_text())
+        self.assertNotIn(device["device_token"], json.dumps(self.server.hub.store.load()[0]))
         async with self.http.post(target, json={"name": "Advanced"},
                                   headers={"Authorization": f"Bearer {self.server.hub.admin_token}"}) as response:
             self.assertEqual(response.status, 401)

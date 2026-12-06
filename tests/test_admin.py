@@ -1,18 +1,23 @@
 import asyncio
+from contextlib import closing
 import json
 from pathlib import Path
 import ssl
+import sqlite3
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 
 from aiohttp import ClientSession, TCPConnector
 from websockets.asyncio.client import connect
-from websockets.exceptions import InvalidStatus
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from server.app import Broadcast
 from server.control import ApiError, ControlHub
 from server.core import ROOT
+from server.proxy import ClientAddress
+from server.storage import IdentityStore
 
 
 class AdminTests(unittest.IsolatedAsyncioTestCase):
@@ -60,7 +65,7 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 401)
         await self.login()
         invitation = await self.issue('<script>alert("name")</script>')
-        self.assertNotIn(invitation["enrollment_token"], self.hub.enrollment_database.read_text())
+        self.assertNotIn(invitation["enrollment_token"], json.dumps(self.hub.store.load()[1]))
         async with await self.api("/api/admin/enrollments") as response:
             listed = await response.text()
             self.assertNotIn(invitation["enrollment_token"], listed)
@@ -72,7 +77,7 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(status == 201 for status, _ in results), 1)
         self.assertEqual(sum(status == 401 for status, _ in results), 7)
         device = next(body for status, body in results if status == 201)
-        self.assertNotIn(device["device_token"], self.hub.database.read_text())
+        self.assertNotIn(device["device_token"], json.dumps(self.hub.store.load()[0]))
         self.assertNotIn(self.hub.admin_token, json.dumps(device))
         async with await self.api("/api/admin/session", "DELETE") as response:
             self.assertEqual(response.status, 200)
@@ -137,3 +142,50 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InvalidStatus):
             await connect(ws_origin + "/control", ssl=self.tls, proxy=None, additional_headers=headers)
         self.assertNotIn(room["id"], self.hub.rooms)
+
+    async def test_stop_revokes_the_room_even_if_control_send_fails(self):
+        class OfflineControl:
+            async def send(self, value):
+                raise ConnectionClosed(None, None)
+
+        credentials = self.hub.enroll(self.hub.issue_enrollment("Presenter")["enrollment_token"])
+        device = self.hub.devices[credentials["device_id"]]
+        device.update(socket=OfflineControl(), origin=self.origin)
+        room = self.hub.new_room(device)
+        results = await asyncio.gather(self.hub.stop(device), self.hub.stop(device))
+        self.assertTrue(all(result["status"] == "stopped" for result in results))
+        self.assertNotIn(room["id"], self.hub.rooms)
+        self.assertEqual(room["watch_url"], "")
+        self.assertTrue(room["broadcast"].ended)
+
+    async def test_enrollment_commit_failure_preserves_pending_invitation(self):
+        invitation = self.hub.issue_enrollment("Presenter")
+        with closing(sqlite3.connect(self.hub.store.path)) as db, db:
+            db.execute("CREATE TRIGGER fail_enroll BEFORE INSERT ON enrollments "
+                       "BEGIN SELECT RAISE(ABORT, 'test write failure'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.hub.enroll(invitation["enrollment_token"])
+        devices, enrollments = self.hub.store.load()
+        self.assertFalse(devices)
+        self.assertNotIn("used_at", enrollments[invitation["id"]])
+        self.assertNotIn("used_at", self.hub.enrollments[invitation["id"]])
+
+    async def test_legacy_identity_files_are_imported_only_once(self):
+        legacy = Path(self.temporary.name) / "legacy"
+        legacy.mkdir()
+        (legacy / "devices.json").write_text('{"existing": {"id": "existing", "discord_user_id": "123"}}')
+        (legacy / "enrollments.json").write_text('{"pending": {"id": "pending", "expires_at": 2000000000}}')
+        store = IdentityStore(legacy)
+        devices, enrollments = store.load()
+        self.assertEqual(devices["existing"]["discord_user_id"], "123")
+        self.assertIn("pending", enrollments)
+        store.save(devices={})
+        self.assertEqual(IdentityStore(legacy).load(), ({}, enrollments))
+
+
+class ClientAddressTests(unittest.TestCase):
+    def test_only_trusted_proxies_supply_client_addresses(self):
+        address = ClientAddress("192.0.2.0/28")
+        headers = {"X-Forwarded-For": "203.0.113.1, 198.51.100.10, 192.0.2.2"}
+        self.assertEqual(address(SimpleNamespace(remote="192.0.2.1", headers=headers)), "198.51.100.10")
+        self.assertEqual(address(SimpleNamespace(remote="198.51.100.21", headers=headers)), "198.51.100.21")

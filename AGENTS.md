@@ -6,14 +6,16 @@ context. The native relay is in the separate `gameroom-presenter` repository.
 
 Use the simplest tool appropriate to the operation.
 
-- Use the existing Docker Compose files for project builds, test environments,
-  and running the server stack. Keep development toolchains in containers.
+- Use the existing Docker Compose files to build and run the server stack and
+  its integration test environments.
+- Prefer directly runnable scripts for one-off operator tools. Compose can
+  also provide an entry point.
 - Use direct Docker CLI commands for image and registry operations:
   `docker tag`, `docker push`, `docker pull`, `docker inspect`, and `docker login`.
   These do not require a Compose file.
 - Do not create temporary Compose files or services just to wrap a Docker
-  command, assign an image tag, or perform a registry operation. One-off tools
-  may use `docker run --rm` when there is no suitable existing Compose service.
+  command, assign an image tag, or perform a registry operation. If a one-off
+  tool needs a container and there is no suitable service, use `docker run --rm`.
 - Reuse an already-built, verified image when tagging and pushing it. Rebuild
   when its source or build inputs changed, not merely to assign another tag.
 - Registry operations use the user's normal Docker login. The anonymous build

@@ -15,6 +15,8 @@ from .certificates import ensure_certificate
 from .control import ControlHub, ApiError
 from .viewers import ViewerAccess
 from .admin import Admin
+from .core import MediaCore
+from .proxy import ClientAddress
 
 
 class Socket:
@@ -56,14 +58,19 @@ class HttpServer:
         directory = Path(os.environ.get("CONTROL_DIRECTORY", str(Path(certificates).parent / "control")))
         self.hub = ControlHub(directory, broadcast.web_root)
         self.viewer_access = ViewerAccess()
-        self.admin = Admin(self.hub)
-        self.legacy_enabled = os.environ.get("LEGACY_VIEWER_ENABLED", "1").lower() in ("1", "true", "yes")
+        self.client_address = ClientAddress(os.environ.get("TRUSTED_PROXY_NETWORKS", ""))
+        self.admin = Admin(self.hub, self.client_address)
+        self.legacy_enabled = os.environ.get("LEGACY_VIEWER_ENABLED", "0").lower() in ("1", "true", "yes")
+        if self.legacy_enabled and (not broadcast.token or broadcast.token == "local-example-relay"):
+            raise ValueError("Set a private RELAY_TOKEN before enabling legacy ingest")
         broadcast.control = self.hub
         self.websockets = set()
         self.shutdown = None
         self.discord = None
 
     async def start(self, host, port, unix_socket=None):
+        # Compile and instantiate once before opening the readiness endpoint.
+        MediaCore()
         tls = None
         if os.environ.get("TLS_ENABLED", "1").lower() in ("1", "true", "yes"):
             cert, key = ensure_certificate(self.certificates)
@@ -138,7 +145,7 @@ class HttpServer:
                 if not room.get("password_hash"):
                     raise ApiError(403, "stream_password_not_set", "The stream owner has not set a password")
                 password_hash = room["password_hash"]
-                await self.viewer_access.attempts.verify(request.remote, body.get("password"), password_hash)
+                await self.viewer_access.attempts.verify(self.client_address(request), body.get("password"), password_hash)
                 if room.get("password_hash") != password_hash or room["status"] == "stopped":
                     raise ApiError(401, "stream_password_changed", "Stream access changed. Try again")
                 response = web.json_response({"authenticated": True}, headers={"Cache-Control": "no-store"})

@@ -23,17 +23,22 @@ COPY web ./web
 COPY discord/gameroom_discord_bot ./gameroom_discord_bot
 COPY discord/LICENSE ./licenses/discord-LICENSE
 COPY --from=wasm /src/target/wasm32-unknown-unknown/release/gamestream_core.wasm ./web/core.wasm
-RUN mkdir -p build/tmp data/tls data/control
+RUN mkdir -p build/tmp data/tls data/control \
+    && chown -R 10001:10001 build data
+USER 10001:10001
 EXPOSE 18443
 CMD ["python", "-m", "server.app"]
 
 FROM runtime AS tests
+USER root
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY tests ./tests
 COPY deploy/kubernetes/env-to-secrets.sh ./deploy/kubernetes/env-to-secrets.sh
+USER 10001:10001
 CMD ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]
 
 FROM tests AS browser
+USER root
 RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation && rm -rf /var/lib/apt/lists/*
 COPY requirements-browser.txt ./
 RUN pip install --no-cache-dir -r requirements-browser.txt
