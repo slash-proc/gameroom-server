@@ -87,12 +87,13 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(starts), 1)
         self.assertEqual(starts[0]["body"], {"user_id": "42"})
 
-    async def test_enrollment_keeps_public_server_and_token_after_polling_times_out(self):
+    async def test_enrollment_timeout_clears_the_private_token(self):
         def handler(call):
             if call["url"].endswith("/api/discord/stream"):
-                return {"status": "enrollment_required", "server_url": "https://watch.test",
+                return {"status": "enrollment_required", "server_url": "https://watch.test", "enrollment_id": "invitation-1",
                         "enrollment_token": "fixture-token", "expires_at": 123456}
             if call["url"].endswith("/api/discord/enrollment-status"):
+                self.assertEqual(call["body"]["enrollment_id"], "invitation-1")
                 raise TimeoutError
             return {}
 
@@ -103,11 +104,13 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call["method"] for call in replies], ["PATCH", "PATCH"])
         for reply in replies:
             self.assertTrue(reply["url"].endswith("/messages/@original"))
-            content = reply["body"]["content"]
-            self.assertIn("**Server URL**\n```\nhttps://watch.test\n```\n", content)
-            self.assertIn("**Token**\n```\nfixture-token\n```\n", content)
-            self.assertIn("Enter the **Server URL**, **Token**, and **Name**, then select **Connect**.", content)
-        self.assertIn("Run `/stream` after connecting.", replies[-1]["body"]["content"])
+        instructions = replies[0]["body"]["content"]
+        self.assertIn("**Server URL**\n```\nhttps://watch.test\n```\n", instructions)
+        self.assertIn("**Token**\n```\nfixture-token\n```\n", instructions)
+        self.assertIn("select **Connect**.", instructions)
+        self.assertIn("select **Start stream**.", instructions)
+        self.assertIn("Run `/stream` again for a new token.", replies[1]["body"]["content"])
+        self.assertNotIn("fixture-token", replies[1]["body"]["content"])
 
     async def test_link_and_stop_use_verified_owner_and_old_controls_are_inactive(self):
         bot, calls = self.mock(lambda call: {})

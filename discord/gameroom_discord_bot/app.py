@@ -84,6 +84,17 @@ class GameroomBot:
         await asyncio.gather(*jobs, return_exceptions=True)
         self.jobs.difference_update(jobs)
 
+    async def post_live(self, interaction, link):
+        parsed = urlsplit(link)
+        if parsed.scheme != "https" or not parsed.hostname:
+            raise RuntimeError("The server returned a watch link without HTTPS.")
+        # Complete the private response before sending a public follow-up.
+        await self.discord(interaction, {"content": "Stream live. Use `/stopstream` to stop.",
+                                         "components": [], "embeds": []})
+        await self.discord(interaction, {"content": "Stream live.", "flags": 0,
+            "components": [{"type": 1, "components": [{"type": 2, "style": 5,
+                                                      "label": "Watch stream", "url": link}]}]}, followup=True)
+
     async def start(self, interaction, owner):
         job = asyncio.current_task()
         guild = {"guild_id": interaction["guild_id"]} if interaction.get("guild_id") else {}
@@ -105,7 +116,7 @@ class GameroomBot:
                     raise RuntimeError("Presenter server URL is unavailable.")
                 instructions = (
                     "In **Gameroom**, open **Stream → Relay**. Enter the **Server URL**, **Token**, and **Name**, "
-                    "then select **Connect**.\n\n"
+                    "then select **Connect**. Set a stream password if prompted, then select **Start stream**.\n\n"
                     f'**Server URL**\n```\n{address}\n```\n'
                     f'**Token**\n```\n{response["enrollment_token"]}\n```\n'
                     f'The one-use token expires <t:{response["expires_at"]}:R>.'
@@ -113,20 +124,26 @@ class GameroomBot:
                 await self.discord(interaction, {"content": instructions,
                                                  "components": [], "embeds": []})
                 connected = False
+                live_link = None
+                enrollment = {"user_id": owner, **guild, "enrollment_id": response["enrollment_id"]}
                 try:
-                    async with asyncio.timeout(300):
-                        for _ in range(300):
-                            state = await self.api("/api/discord/enrollment-status", {"user_id": owner, "guild_id": interaction.get("guild_id")})
-                            if state.get("connected"):
-                                connected = True
+                    async with asyncio.timeout(600):
+                        for _ in range(600):
+                            state = await self.api("/api/discord/enrollment-status", enrollment)
+                            link = state.get("watch_url")
+                            if state.get("status") == "live" and isinstance(link, str):
+                                live_link = link
                                 break
+                            connected = connected or state.get("connected") is True
                             await self.pause(1)
                 except TimeoutError:
                     pass
-                if connected:
-                    await self.start(interaction, owner)
+                if live_link is not None:
+                    await self.post_live(interaction, live_link)
                     return
-                await self.discord(interaction, {"content": instructions + "\nRun `/stream` after connecting."})
+                message = ("No video arrived. Run `/stream` to start from Discord."
+                           if connected else "Enrollment timed out. Run `/stream` again for a new token.")
+                await self.discord(interaction, {"content": message})
             finally:
                 if self.enrolling.get(owner) is job:
                     self.enrolling.pop(owner)
@@ -139,16 +156,7 @@ class GameroomBot:
                 for _ in range(60):
                     state = await self.api(f"/api/rooms/{quote(room, safe='')}?user_id={quote(owner, safe='')}")
                     if state.get("status") == "live" and isinstance(state.get("watch_url"), str):
-                        link = state["watch_url"]
-                        parsed = urlsplit(link)
-                        if parsed.scheme != "https" or not parsed.hostname:
-                            raise RuntimeError("The server returned a watch link without HTTPS.")
-                        # Complete the private deferred response before posting a new channel message.
-                        await self.discord(interaction, {"content": "Stream live. Use `/stopstream` to stop.",
-                                                         "components": [], "embeds": []})
-                        await self.discord(interaction, {"content": "Stream live.", "flags": 0,
-                            "components": [{"type": 1, "components": [{"type": 2, "style": 5,
-                                                                      "label": "Watch stream", "url": link}]}]}, followup=True)
+                        await self.post_live(interaction, state["watch_url"])
                         return
                     if state.get("status") in ("error", "stopped", "offline"):
                         raise RuntimeError(str(state.get("error") or "The relay stopped before video arrived."))

@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import ssl
@@ -17,6 +18,9 @@ from .viewers import ViewerAccess
 from .admin import Admin
 from .core import MediaCore
 from .proxy import ClientAddress
+
+
+LOG = logging.getLogger(__name__)
 
 
 class Socket:
@@ -81,6 +85,8 @@ class HttpServer:
         if os.environ.get("DISCORD_ENABLED", "0").lower() in ("1", "true", "yes"):
             from .discord import attach_discord
             self.discord = attach_discord(app, self.hub)
+        else:
+            LOG.info("Discord command sync skipped. DISCORD_ENABLED is off")
         app.router.add_route("*", "/{path:.*}", self.handle)
         self.runner = web.AppRunner(app, access_log=None, shutdown_timeout=2)
         await self.runner.setup()

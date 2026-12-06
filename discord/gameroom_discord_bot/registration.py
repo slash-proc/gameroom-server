@@ -58,6 +58,7 @@ def command_schema(commands):
 
 async def sync_guild_commands(transport, application, token, guilds):
     expected = command_schema(COMMANDS)
+    LOG.info("Checking Discord commands for application %s across %d configured servers", application, len(guilds))
     for guild in sorted(guilds):
         url, headers = command_request(application, token, guild)
         try:
@@ -65,6 +66,7 @@ async def sync_guild_commands(transport, application, token, guilds):
             if current.status != 200:
                 raise RuntimeError(f"reading commands returned HTTP {current.status}")
             if command_schema(current.body) == expected:
+                LOG.info("Discord commands already current for server %s", guild)
                 continue
             result = await transport.request("PUT", url, headers=headers, body=COMMANDS)
             if result.status != 200:

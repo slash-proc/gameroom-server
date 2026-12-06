@@ -21,9 +21,9 @@ of Discord server IDs. Members invoking `/stream` in an authorized server receiv
 the public **Server URL** and a private, one-use **Token** valid for ten minutes.
 They enter those values and a **Name** in Gameroom, then select **Connect**.
 Redeeming the token also links the presenter to that Discord account. The
-command waits up to five minutes for the presenter to connect, then starts
-the stream with the presenter's current settings. When video is live, the bot
-posts a one-click watch link in the channel where the request was made. Existing
+presenter then selects **Start stream** in Gameroom. The bot waits up to ten
+minutes for live video, clears the private setup instructions, and posts a
+one-click watch link in the channel where the request was made. Existing
 manually enrolled presenters can use `/linkrelay`. The server uses the legacy
 `DISCORD_GUILD_ID` as a fallback when `DISCORD_GUILD_IDS` is empty.
 

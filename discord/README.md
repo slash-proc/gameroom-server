@@ -54,9 +54,10 @@ for existing deployments and development.
 For the embedded bot, set the server's `DISCORD_BOT_TOKEN` and
 `DISCORD_GUILD_IDS` to enable startup sync. Each instance fetches your
 application's guild commands for those servers and replaces a guild's command
-list when it differs from the running version. Sync runs in the background,
-and failures are logged per guild. Use a separate Discord application for
-each instance that needs its own interaction endpoint and command version.
+list when it differs from the running version. Startup logs report why sync
+was skipped or whether each guild's commands matched, were updated, or failed.
+Use a separate Discord application for each instance that needs its own
+interaction endpoint and command version.
 
 For manual registration or the standalone bot, run the script from the server
 repository root. It uses Python 3.9 or later and reads
@@ -88,10 +89,11 @@ accepts a comma-separated list and falls back to the legacy `DISCORD_GUILD_ID`.
 The user enters **Server URL**, **Token**, and **Name** in Gameroom and selects
 **Connect** to redeem the token and open the relay connection.
 Running `/stream` again during enrollment replaces the pending token immediately.
-The server links that device to the Discord caller. The bot waits up to five
-minutes for the presenter to connect, then starts the stream. `/linkrelay`
-supports presenters enrolled manually through the admin page. The bot posts
-the watch link in the channel where `/stream` was requested once video is live.
+The server links that device to the Discord caller. After connecting, select
+**Start stream** in Gameroom. The bot waits up to ten minutes for live video,
+clears the private setup instructions, and posts a watch link in the channel
+where `/stream` was requested. `/linkrelay` supports presenters enrolled
+manually through the admin page.
 The regular player URL requires the stream password.
 
 Run the package checks with the existing Compose tooling service:
@@ -179,10 +181,13 @@ Requests use `Authorization: Bearer BOT_CONTROL_TOKEN`:
 | --- | --- | --- |
 | `POST /api/discord/link` | `{user_id, code}` | Links the caller to the code’s relay |
 | `POST /api/discord/stream` | `{user_id, guild_id?}` | `202 {room_id,status}` for a connected presenter |
+| `POST /api/discord/enrollment-status` | `{user_id,guild_id,enrollment_id}` | Connection and live stream status for the invitation's presenter |
 | `GET /api/rooms/<room_id>` | `?user_id=...` | `{status,watch_url}` when live |
 | `POST /api/discord/stop` | `{user_id}` | Stops the caller’s relay |
 
-The server uses the connected presenter's current capture settings. Failures use `{error,message}`. The bot waits up to 60 seconds for video before privately reporting a timeout.
+The server uses the connected presenter's current capture settings. Failures use
+`{error,message}`. For an already linked presenter, the bot waits up to 60
+seconds for video before privately reporting a timeout.
 
 Live setup requires the configured Discord application, server installation,
 and a publicly reachable interaction endpoint. Local checks do not replace testing

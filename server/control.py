@@ -198,7 +198,8 @@ class ControlHub:
             raise ApiError(400, "invalid_user", "Expected a Discord user ID")
         invitation = self.issue_enrollment(f"Discord {user_id}", 600,
                                            discord_user_id=user_id, discord_guild_id=guild_id)
-        return {"status": "enrollment_required", "enrollment_token": invitation["enrollment_token"],
+        return {"status": "enrollment_required", "enrollment_id": invitation["id"],
+                "enrollment_token": invitation["enrollment_token"],
                 "expires_at": invitation["expires_at"], "server_url": self.public_url}
 
     def require_enrollment_guild(self, guild_id):
@@ -387,9 +388,25 @@ class ControlHub:
         if not isinstance(body, dict):
             raise ApiError(400, "invalid_json", "Expected a JSON object")
         if path == "/api/discord/enrollment-status":
-            self.require_enrollment_guild(body.get("guild_id"))
-            device = next((item for item in self.devices.values() if item.get("discord_user_id") == body.get("user_id")), None)
-            return {"connected": bool(device and device.get("settings_synced"))}
+            user_id, guild_id = body.get("user_id"), body.get("guild_id")
+            self.require_enrollment_guild(guild_id)
+            if "enrollment_id" not in body:
+                device = next((item for item in self.devices.values() if item.get("discord_user_id") == user_id), None)
+                return {"connected": bool(device and device.get("settings_synced"))}
+            identifier = body["enrollment_id"]
+            invitation = self.enrollments.get(identifier) if isinstance(identifier, str) else None
+            if (not invitation or invitation.get("discord_user_id") != user_id
+                    or invitation.get("discord_guild_id") != guild_id or invitation.get("revoked_at")):
+                raise ApiError(404, "enrollment_not_found", "Enrollment not found")
+            device = self.devices.get(invitation.get("device_id"))
+            if not device or device.get("discord_user_id") != user_id or not device.get("settings_synced"):
+                return {"connected": False}
+            room = self.rooms.get(device.get("room_id"))
+            if room and room["status"] == "live":
+                if not device.get("allow_discord", True):
+                    raise ApiError(403, "discord_disabled", "Discord control is disabled in this relay")
+                return {"connected": True, **self.room_state(room, discord=True)}
+            return {"connected": True}
         if path == "/api/discord/link":
             code, user_id = body.get("code", ""), body.get("user_id")
             if not isinstance(code, str) or not isinstance(user_id, str) or not user_id or len(user_id) > 32:

@@ -1,6 +1,7 @@
 """Optional Discord integration on the server's own listener and event loop."""
 import asyncio
 from dataclasses import dataclass
+import logging
 import os
 import re
 
@@ -8,6 +9,9 @@ import aiohttp
 from aiohttp import web
 
 from .control import ApiError
+
+
+LOG = logging.getLogger(__name__)
 
 
 @dataclass
@@ -43,7 +47,14 @@ def attach_discord(app: web.Application, hub):
             transport = HttpTransport(session)
             integration.bot = GameroomBot("", "", config.application_id, transport, api_handler=local_api)
             sync = None
-            if bot_token and hub.discord_guild_ids:
+            missing = []
+            if not bot_token:
+                missing.append("DISCORD_BOT_TOKEN")
+            if not hub.discord_guild_ids:
+                missing.append("DISCORD_GUILD_IDS")
+            if missing:
+                LOG.info("Discord command sync skipped. Missing %s", " and ".join(missing))
+            else:
                 sync = asyncio.create_task(
                     sync_guild_commands(transport, config.application_id, bot_token, hub.discord_guild_ids)
                 )

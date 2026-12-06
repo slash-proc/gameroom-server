@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from websockets.asyncio.client import connect
 
 from server.app import Broadcast
-from server.control import ControlHub
+from server.control import ApiError, ControlHub
 from server.core import ROOT
 from tests.media import create_demo, packet, source_info
 
@@ -53,10 +53,11 @@ class PlainHttpTests(unittest.IsolatedAsyncioTestCase):
                     if name.startswith("gameroom_discord_bot"):
                         raise AssertionError("Disabled feature imported Discord")
                     return original_import(name, *args, **kwargs)
-                with patch("builtins.__import__", side_effect=import_without_discord):
+                with patch("builtins.__import__", side_effect=import_without_discord), self.assertLogs("server.http") as logs:
                     server = await Broadcast().start("127.0.0.1", 0, data / "tls")
                 try:
                     self.assertIsNone(server.discord)
+                    self.assertIn("Discord command sync skipped. DISCORD_ENABLED is off", logs.output[0])
                     self.assertFalse((data / "tls").exists(), "HTTP mode should not create a development certificate")
                     url = f'http://127.0.0.1:{server.sockets[0].getsockname()[1]}'
                     async with ClientSession() as client:
@@ -118,7 +119,7 @@ class DiscordCommandSyncTests(unittest.IsolatedAsyncioTestCase):
                 "DISCORD_GUILD_IDS": "333,111,222", "DISCORD_GUILD_ID": "999",
                 "CONTROL_DIRECTORY": str(data / "control"),
             }), patch.object(ClientSession, "request", side_effect=request), self.assertLogs(
-                "gameroom_discord_bot.registration", level="WARNING"
+                "gameroom_discord_bot.registration", level="INFO"
             ) as logs:
                 async with await Broadcast().start("127.0.0.1", 0, data / "tls"):
                     await asyncio.wait_for(synced.wait(), 5)
@@ -128,9 +129,35 @@ class DiscordCommandSyncTests(unittest.IsolatedAsyncioTestCase):
             ("GET", stale_url + query, None),
             ("PUT", stale_url, COMMANDS),
         ])
-        self.assertEqual(len(logs.records), 1)
-        self.assertIn("server 222", logs.output[0])
-        self.assertIn("HTTP 403", logs.output[0])
+        self.assertEqual([(record.levelname, record.getMessage()) for record in logs.records], [
+            ("INFO", "Checking Discord commands for application 123456789 across 3 configured servers"),
+            ("INFO", "Discord commands already current for server 111"),
+            ("WARNING", "Discord command sync failed for server 222. reading commands returned HTTP 403"),
+            ("INFO", "Discord commands updated for server 333"),
+        ])
+
+    async def test_startup_logs_missing_sync_settings_without_contacting_discord(self):
+        work = ROOT / "build/test-discord"
+        work.mkdir(parents=True, exist_ok=True)
+        for token, guilds, missing in (
+            ("", "111", "DISCORD_BOT_TOKEN"),
+            ("fixture-discord-token", "", "DISCORD_GUILD_IDS"),
+            ("", "", "DISCORD_BOT_TOKEN and DISCORD_GUILD_IDS"),
+        ):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory(dir=work) as directory:
+                data = Path(directory)
+                with patch.dict(os.environ, {
+                    "DISCORD_ENABLED": "1", "TLS_ENABLED": "0", "DISCORD_APPLICATION_ID": "123456789",
+                    "DISCORD_PUBLIC_KEY": "ab" * 32, "DISCORD_BOT_TOKEN": token,
+                    "DISCORD_GUILD_IDS": guilds, "DISCORD_GUILD_ID": "",
+                    "CONTROL_DIRECTORY": str(data / "control"),
+                }), patch.object(ClientSession, "request") as request, self.assertLogs("server.discord") as logs:
+                    async with await Broadcast().start("127.0.0.1", 0, data / "tls") as server:
+                        self.assertIsNotNone(server.discord.bot)
+                request.assert_not_called()
+                self.assertEqual([record.getMessage() for record in logs.records], [
+                    f"Discord command sync skipped. Missing {missing}",
+                ])
 
 
 class RecordingDiscord:
@@ -276,21 +303,61 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
                                 additional_headers={"Authorization": f'Bearer {device["device_token"]}'})
         self.clients.append(control)
         await self.message(control, "connected")
-        await control.send(json.dumps({"type": "hello", "settings": QUALITY, "saved": False, "presets": [], "allow_discord": True}))
+        await control.send(json.dumps({"type": "hello", "settings": QUALITY, "saved": False,
+                                       "presets": [], "allow_discord": True, "stream_password": "presenter-only-password"}))
+        self.assertEqual((await self.message(control, "state"))["status"], "connected")
+        # This test polls enrollment every 10 ms. Let the bot observe Connect.
+        with self.assertRaises(TimeoutError):
+            await asyncio.wait_for(control.recv(), 0.1)
+        self.assertNotIn("room_id", self.hub.devices[device["device_id"]],
+                         "Connecting with a Discord token must leave this presenter idle")
+        self.assertFalse(any(method == "POST" for method, _, _ in self.transport.calls[first_call:]))
+
+        await control.send('{"type":"action","action":"start"}')
         command = await self.message(control, "command")
+        self.assertEqual(command["action"], "start")
+        self.assertEqual((await self.message(control, "state"))["status"], "starting")
+        if previous_token is not None:
+            stopped_room = command["room_id"]
+            await control.send('{"type":"action","action":"stop"}')
+            self.assertEqual((await self.message(control, "command"))["action"], "stop")
+            self.assertEqual((await self.message(control, "state"))["status"], "stopped")
+            await asyncio.sleep(0.03)
+            self.assertTrue(self.bot.enrolling, "Keep waiting if capture stops before producing video")
+            await control.send('{"type":"action","action":"start"}')
+            command = await self.message(control, "command")
+            self.assertNotEqual(command["room_id"], stopped_room)
+            self.assertEqual((await self.message(control, "state"))["status"], "starting")
+        self.assertFalse(any(method == "POST" for method, _, _ in self.transport.calls[first_call:]))
         publisher = await connect(self.ws_url + "/ingest/" + command["room_id"], ssl=self.tls, proxy=None,
                                   additional_headers={"Authorization": f'Bearer {device["device_token"]}'})
         self.clients.append(publisher)
         await publisher.send(source_info("Discord enrolled presenter", 320, 180, 30))
         await publisher.send(packet(1, self.video[0], 0, 33333, key=True))
+        live = await self.message(control, "state")
+        self.assertEqual(live["status"], "live")
         await asyncio.wait_for(self.bot.idle(), 5)
         self.assertFalse(self.bot.enrolling)
-        public = [(url, body) for method, url, body in self.transport.calls[first_call:] if method == "POST"]
+        deliveries = [(method, url, body) for method, url, body in self.transport.calls[first_call:]
+                      if url.startswith(webhook)]
+        public = [(url, body) for method, url, body in deliveries if method == "POST"]
         self.assertEqual(len(public), 1)
         self.assertEqual(public[0][0], webhook + "?wait=true")
         self.assertEqual(public[0][1]["flags"], 0)
-        self.assertIn("https://watch.example.com/r/", public[0][1]["components"][0]["components"][0]["url"])
+        link = public[0][1]["components"][0]["components"][0]["url"]
+        self.assertEqual(link.split("#")[0], live["watch_url"].split("#")[0])
+        self.assertNotEqual(link, live["watch_url"], "Discord gets its own viewing grant")
+        self.assertEqual(deliveries[-2][0], "PATCH")
+        self.assertNotIn(token, deliveries[-2][2]["content"])
         self.assertNotIn(token, json.dumps(public))
+        invitation = next(record for record in self.hub.enrollments.values()
+                          if record.get("device_id") == device["device_id"])
+        other_guild = next(guild for guild in self.hub.discord_guild_ids if guild != guild_id)
+        with self.assertRaises(ApiError) as wrong_guild:
+            await self.hub.discord_api("/api/discord/enrollment-status", {
+                "user_id": owner, "guild_id": other_guild, "enrollment_id": invitation["id"],
+            })
+        self.assertEqual(wrong_guild.exception.code, "enrollment_not_found")
 
     async def test_stream_replaces_pending_enrollment_and_replies_in_each_authorized_guild(self):
         self.bot.pause = lambda _: asyncio.sleep(0.01)
