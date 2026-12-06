@@ -30,3 +30,9 @@ spec:
                 secretKeyRef:
                   name: gameroom-discord
                   key: DISCORD_PUBLIC_KEY
+            - name: DISCORD_BOT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gameroom-discord
+                  key: DISCORD_BOT_TOKEN
+                  optional: true

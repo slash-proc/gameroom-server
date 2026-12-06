@@ -7,6 +7,7 @@ import re
 import secrets
 import time
 from urllib.parse import quote, urlsplit
+from weakref import WeakValueDictionary
 
 
 DEFAULTS = {"width": 3840, "height": 2160, "fps": 120, "bitrate": 60000, "codec": "av1"}
@@ -43,7 +44,8 @@ class GameroomBot:
         self.pause, self.now = pause, now
         self.api_handler = api_handler
         self.sessions, self.recent, self.jobs = {}, {}, set()
-        self.enrolling = set()
+        self.enrolling = {}
+        self.start_locks = WeakValueDictionary()
 
     def cleanup(self):
         now = self.now()
@@ -58,9 +60,10 @@ class GameroomBot:
         else:
             response = await self.transport.request("GET" if body is None else "POST", self.server + path,
                 headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}, body=body)
+        payload = response.body if isinstance(response.body, dict) else {}
         if not 200 <= response.status < 300:
-            raise ApiError(response.status, response.body)
-        return response.body
+            raise ApiError(response.status, payload)
+        return payload
 
     async def discord(self, interaction, data, *, followup=False):
         token = quote(str(interaction.get("token", "")), safe="")
@@ -125,46 +128,66 @@ class GameroomBot:
             field("codec", "Codec: AV1, HEVC, or H264", settings["codec"].upper())]}}
 
     async def start(self, interaction, owner, options=None):
-        if owner in self.enrolling:
-            await self.discord(interaction, {"content": "Enrollment is in progress. Enter the token from the previous command in Gameroom, then connect."})
+        job = asyncio.current_task()
+        guild = {"guild_id": interaction["guild_id"]} if interaction.get("guild_id") else {}
+        settings_required = False
+        # Serialize starts so retries install their enrollment waiters in the
+        # same order in which the server issues and revokes their tokens.
+        async with self.start_locks.setdefault(owner, asyncio.Lock()):
+            try:
+                response = await self.api("/api/discord/stream", {"user_id": owner, **guild, **(options or {})})
+            except ApiError as error:
+                if error.status != 409 or error.body.get("error") != "settings_required":
+                    raise
+                settings_required = True
+                response = error.body
+            previous = self.enrolling.pop(owner, None)
+            if previous is not None and previous is not job:
+                previous.cancel()
+            if response.get("status") == "enrollment_required":
+                self.enrolling[owner] = job
+
+        if settings_required:
+            identifier = secrets.token_hex(16)
+            suggested = response.get("settings")
+            session = Setup(owner, {**DEFAULTS, **(suggested if isinstance(suggested, dict) else {})}, self.now() + 600)
+            self.sessions[identifier] = session
+            await self.discord(interaction, self.setup_card(identifier, session))
             return
-        self.enrolling.add(owner)
-        try:
-            guild = {"guild_id": interaction["guild_id"]} if interaction.get("guild_id") else {}
-            response = await self.api("/api/discord/stream", {"user_id": owner, **guild, **(options or {})})
-        except ApiError as error:
-            self.enrolling.discard(owner)
-            if error.status == 409 and error.body.get("error") == "settings_required":
-                identifier = secrets.token_hex(16)
-                suggested = error.body.get("settings")
-                session = Setup(owner, {**DEFAULTS, **(suggested if isinstance(suggested, dict) else {})}, self.now() + 600)
-                self.sessions[identifier] = session
-                await self.discord(interaction, self.setup_card(identifier, session))
-                return
-            raise
-        except BaseException:
-            self.enrolling.discard(owner)
-            raise
         if response.get("status") == "enrollment_required":
             try:
-                address = response.get("server_url") or self.server
-                await self.discord(interaction, {"content": f'Presenter enrollment\nServer: {address}\nEnrollment token:\n```\n{response["enrollment_token"]}\n```\nOne use. Expires <t:{response["expires_at"]}:R>. Enter it in Gameroom, enroll, then connect. Stream setup will continue automatically.',
-                                                  "components": [], "embeds": []})
-                async with asyncio.timeout(300):
-                    for _ in range(300):
-                        state = await self.api("/api/discord/enrollment-status", {"user_id": owner, "guild_id": interaction.get("guild_id")})
-                        if state.get("connected"):
-                            self.enrolling.discard(owner)
-                            await self.start(interaction, owner, options)
-                            return
-                        await self.pause(1)
-                await self.discord(interaction, {"content": "Presenter not connected. Connect it, then run `/stream`."})
-            except TimeoutError:
-                await self.discord(interaction, {"content": "Presenter not connected. Connect it, then run `/stream`."})
+                address = response.get("server_url")
+                parsed = urlsplit(address if isinstance(address, str) else "")
+                if parsed.scheme != "https" or not parsed.hostname:
+                    raise RuntimeError("Presenter server URL is unavailable.")
+                instructions = (
+                    "In **Gameroom**, open **Stream** and find **Relay**.\n\n"
+                    f'**Server URL**\n```\n{address}\n```\n'
+                    f'**Enrollment token**\n```\n{response["enrollment_token"]}\n```\n'
+                    "Enter a **Name**, select **Enroll device**, then select **Connect**.\n"
+                    f'The one-use token expires <t:{response["expires_at"]}:R>.'
+                )
+                await self.discord(interaction, {"content": instructions + "\nStream setup continues when you connect.",
+                                                 "components": [], "embeds": []})
+                connected = False
+                try:
+                    async with asyncio.timeout(300):
+                        for _ in range(300):
+                            state = await self.api("/api/discord/enrollment-status", {"user_id": owner, "guild_id": interaction.get("guild_id")})
+                            if state.get("connected"):
+                                connected = True
+                                break
+                            await self.pause(1)
+                except TimeoutError:
+                    pass
+                if connected:
+                    await self.start(interaction, owner, options)
+                    return
+                await self.discord(interaction, {"content": instructions + "\nRun `/stream` after connecting."})
             finally:
-                self.enrolling.discard(owner)
+                if self.enrolling.get(owner) is job:
+                    self.enrolling.pop(owner)
             return
-        self.enrolling.discard(owner)
         room = response.get("room_id")
         if not isinstance(room, str) or not room:
             raise RuntimeError("The server did not return a stream room.")
@@ -209,15 +232,10 @@ class GameroomBot:
         self.recent[identifier] = self.now() + 900
         data = interaction.get("data") or {}
         if interaction.get("type") == 2:
-            def value(name):
-                return next((option.get("value") for option in data.get("options", []) if option.get("name") == name), None)
             if data.get("name") == "stream":
-                preset = value("preset")
-                if preset is not None and (not isinstance(preset, str) or len(preset) > 100):
-                    return ephemeral("Choose a preset name from your Gameroom client.")
-                self.background(interaction, lambda: self.start(interaction, owner, {"preset": preset} if preset else {}))
+                self.background(interaction, lambda: self.start(interaction, owner))
             elif data.get("name") == "linkrelay":
-                code = value("code")
+                code = next((option.get("value") for option in data.get("options", []) if option.get("name") == "code"), None)
                 if not isinstance(code, str) or not code or len(code) > 128:
                     return ephemeral("Enter the one-time link code from your Gameroom client.")
                 async def link():

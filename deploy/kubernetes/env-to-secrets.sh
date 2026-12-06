@@ -113,7 +113,7 @@ function header(name) {
   if (line !~ /^[A-Za-z_][A-Za-z0-9_]*[ \t]*=/) error("Expected KEY=VALUE assignment")
   equals = index(line, "=")
   key = trim(substr(line, 1, equals - 1))
-  if (key == "ADMIN_TOKEN" || key == "BOT_CONTROL_TOKEN" || key == "DISCORD_APPLICATION_ID" || key == "DISCORD_PUBLIC_KEY" || key == "DISCORD_GUILD_ID" || key == "DISCORD_GUILD_IDS") {
+  if (key == "ADMIN_TOKEN" || key == "BOT_CONTROL_TOKEN" || key == "DISCORD_APPLICATION_ID" || key == "DISCORD_PUBLIC_KEY" || key == "DISCORD_BOT_TOKEN" || key == "DISCORD_GUILD_ID" || key == "DISCORD_GUILD_IDS") {
     values[key] = parse_value(substr(line, equals + 1))
   }
 }
@@ -145,6 +145,7 @@ END {
     header("gameroom-discord")
     print "  DISCORD_APPLICATION_ID: " yaml_string(application)
     print "  DISCORD_PUBLIC_KEY: " yaml_string(public_key)
+    if (values["DISCORD_BOT_TOKEN"] != "") print "  DISCORD_BOT_TOKEN: " yaml_string(values["DISCORD_BOT_TOKEN"])
     if (guild_ids != "") print "  DISCORD_GUILD_IDS: " yaml_string(guild_ids)
     else if (guild_id != "") print "  DISCORD_GUILD_ID: " yaml_string(guild_id)
   }

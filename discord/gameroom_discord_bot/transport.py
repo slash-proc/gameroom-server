@@ -8,7 +8,7 @@ import aiohttp
 @dataclass(frozen=True)
 class Response:
     status: int
-    body: dict[str, Any]
+    body: dict[str, Any] | list[Any]
 
 
 class HttpTransport:
@@ -22,7 +22,7 @@ class HttpTransport:
                     payload = await response.json(content_type=None)
                 except (ValueError, UnicodeDecodeError):
                     payload = {}
-                return Response(response.status, payload if isinstance(payload, dict) else {})
+                return Response(response.status, payload if isinstance(payload, (dict, list)) else {})
         except TimeoutError:
             raise RuntimeError("The service request timed out.") from None
         except aiohttp.ClientError:

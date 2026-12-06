@@ -137,7 +137,9 @@ The server enforces the Discord account's linked device and `allow_discord`.
 The optional embedded bot receives signed HTTP interactions at
 `/discord/interactions` and invokes that same control service directly. It does
 not use the external bot bearer token internally; external bot deployments
-continue to use the HTTP API above. Startup never registers commands.
+continue to use the HTTP API above. When configured with a Discord bot token,
+the embedded module checks guild command definitions on startup and updates
+the configured guilds that differ from the running version.
 Start returns HTTP 202 with `{room_id,status}`. Without explicit options it
 chooses saved settings, then a preset matching current settings, then the first
 preset. If none exist it returns HTTP 409 with

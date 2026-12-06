@@ -9,6 +9,7 @@ from aiohttp import ClientSession, web
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from gameroom_discord_bot.app import GameroomBot
+from gameroom_discord_bot.commands import COMMANDS
 from gameroom_discord_bot.config import EmbeddedConfig
 from gameroom_discord_bot.http import create_app, interaction_handler, valid_signature
 from gameroom_discord_bot.transport import Response
@@ -64,7 +65,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Authorization", public["headers"], "Never send the service token to Discord")
         self.assertTrue(any(call["method"] == "PATCH" for call in calls[:calls.index(public)]))
 
-    async def test_preset_is_forwarded_and_replays_cannot_start_twice(self):
+    async def test_stream_ignores_old_preset_options_and_replays_cannot_start_twice(self):
+        stream = next(command for command in COMMANDS if command["name"] == "stream")
+        self.assertNotIn("options", stream)
         def handler(call):
             if "/api/discord/stream" in call["url"]:
                 return {"room_id": "room-1"}
@@ -80,7 +83,28 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repeat["type"], 4)
         starts = [call for call in calls if "/api/discord/stream" in call["url"]]
         self.assertEqual(len(starts), 1)
-        self.assertEqual(starts[0]["body"], {"user_id": "42", "preset": "Movie night"})
+        self.assertEqual(starts[0]["body"], {"user_id": "42"})
+
+    async def test_enrollment_keeps_public_server_and_token_after_polling_times_out(self):
+        def handler(call):
+            if call["url"].endswith("/api/discord/stream"):
+                return {"status": "enrollment_required", "server_url": "https://watch.test",
+                        "enrollment_token": "fixture-token", "expires_at": 123456}
+            if call["url"].endswith("/api/discord/enrollment-status"):
+                raise TimeoutError
+            return {}
+
+        bot, calls = self.mock(handler)
+        self.assertEqual(await bot.handle(interaction()), {"type": 5, "data": {"flags": 64}})
+        await bot.idle()
+        replies = [call for call in calls if "discord.com" in call["url"]]
+        self.assertEqual([call["method"] for call in replies], ["PATCH", "PATCH"])
+        for reply in replies:
+            self.assertTrue(reply["url"].endswith("/messages/@original"))
+            content = reply["body"]["content"]
+            self.assertIn("**Server URL**\n```\nhttps://watch.test\n```\n", content)
+            self.assertIn("**Enrollment token**\n```\nfixture-token\n```\n", content)
+        self.assertIn("Run `/stream` after connecting.", replies[-1]["body"]["content"])
 
     async def test_private_setup_owner_modal_save_and_single_use_start(self):
         attempts = 0

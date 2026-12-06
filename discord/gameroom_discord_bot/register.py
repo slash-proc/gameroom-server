@@ -7,8 +7,8 @@ import shlex
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from . import __version__
 from .commands import COMMANDS
+from .registration import command_request
 
 SETTINGS = ("DISCORD_APPLICATION_ID", "DISCORD_BOT_TOKEN", "DISCORD_GUILD_ID")
 
@@ -32,13 +32,8 @@ def read_settings(path):
 
 
 def register(application, token, guild):
-    path = f"/applications/{application}" + (f"/guilds/{guild}" if guild else "") + "/commands"
-    request = Request("https://discord.com/api/v10" + path, method="PUT",
-                      data=json.dumps(COMMANDS).encode(), headers={
-                          "Authorization": f"Bot {token}",
-                          "Content-Type": "application/json",
-                          "User-Agent": f"DiscordBot (https://github.com/slash-proc/gameroom-server, {__version__})",
-                      })
+    url, headers = command_request(application, token, guild)
+    request = Request(url, method="PUT", data=json.dumps(COMMANDS).encode(), headers=headers)
     with urlopen(request, timeout=30):
         pass
     print(f"Registered {len(COMMANDS)} commands " + (f"in Discord server {guild}." if guild else "globally."))

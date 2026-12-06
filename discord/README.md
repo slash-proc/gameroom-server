@@ -1,6 +1,6 @@
 # Gameroom Discord bot
 
-A separately maintained Python 3.14 package bundled in the Gameroom server image. Set `DISCORD_ENABLED=true` on the server to enable it; no separate bot deployment is required. `/stream` starts the caller’s linked relay and posts a read-only watch link when video arrives. If the relay has a preset or saved settings, it starts immediately. Without an explicit preset name, the server chooses saved settings first, then a preset matching the client’s current settings, then the first saved preset. Otherwise the caller gets a private quality card, Configure form, Save settings toggle, and Go live button. `/stopstream` ends the stream and revokes the link.
+A separately maintained Python 3.14 package bundled in the Gameroom server image. Set `DISCORD_ENABLED=true` on the server to enable it. `/stream` starts the caller’s linked relay and posts a read-only watch link when video arrives. The server chooses saved settings first, then a preset matching the client’s current settings, then the first saved preset. Otherwise the caller gets a private settings card. `/stopstream` ends the stream and revokes the link.
 
 This integration uses Discord’s HTTP interactions endpoint. It verifies Ed25519 signatures against the exact request body and rejects stale requests. The server checks relay ownership and the client’s Allow Discord setting through the same control service in both deployment modes. The standalone bot service token has no role in viewer URLs.
 
@@ -26,9 +26,9 @@ Enabled runtime configuration requires `DISCORD_APPLICATION_ID` and
 `DISCORD_PUBLIC_KEY`. The feature flag controls whether the module is
 loaded. The server calls its own control service directly, so embedded operation
 does not need `GAMEROOM_URL`, `BOT_CONTROL_TOKEN`, or a bot-specific trusted CA.
-`DISCORD_BOT_TOKEN` is still used only for the explicit command-registration
-module. Viewer authorization and the native client's Allow Discord preference
-are checked by the shared control service.
+Set `DISCORD_BOT_TOKEN` to enable startup command sync for the configured
+Discord servers. Viewer authorization and the native client's Allow Discord
+preference are checked by the shared control service.
 
 The package exposes these embedding interfaces:
 
@@ -51,9 +51,17 @@ for existing deployments and development.
 
 ## Register Discord commands
 
-From the server repository root, run the script with the target Discord server ID.
-It uses Python 3.9 or later and reads `DISCORD_APPLICATION_ID` and
-`DISCORD_BOT_TOKEN` from `discord/.env` or the shell environment.
+For the embedded bot, set the server's `DISCORD_BOT_TOKEN` and
+`DISCORD_GUILD_IDS` to enable startup sync. Each instance fetches your
+application's guild commands for those servers and replaces a guild's command
+list when it differs from the running version. Sync runs in the background,
+and failures are logged per guild. Use a separate Discord application for
+each instance that needs its own interaction endpoint and command version.
+
+For manual registration or the standalone bot, run the script from the server
+repository root. It uses Python 3.9 or later and reads
+`DISCORD_APPLICATION_ID` and `DISCORD_BOT_TOKEN` from `discord/.env` or the
+shell environment.
 
 ```sh
 ./discord/register SECOND_SERVER_ID
@@ -73,11 +81,13 @@ docker compose --profile tools run --rm -e DISCORD_GUILD_ID=SECOND_SERVER_ID reg
 
 ## Local checks
 
-`/stream` starts an existing linked presenter, or offers a private enrollment
-token when the caller has none. The Gameroom server allows automatic enrollment
+`/stream` starts an existing linked presenter. For first-time users, its private
+reply includes **Server URL**, a one-use **Enrollment token**, and the steps to
+enroll and connect. The Gameroom server allows automatic enrollment
 in the Discord servers listed in `DISCORD_GUILD_IDS`. It accepts a
 comma-separated list and falls back to the legacy `DISCORD_GUILD_ID`.
 The user enters the ten-minute, one-use token in Gameroom, enrolls, and connects.
+Running `/stream` again during enrollment replaces the pending token immediately.
 The server links that device to the Discord caller. The bot waits up to five
 minutes, then continues stream setup. The administrator does not need to be
 online. `/linkrelay` supports presenters enrolled manually through the admin
@@ -119,7 +129,7 @@ Export the environment variables listed in `.env.example` before the final comma
 2. Set `GAMEROOM_URL` to the server’s HTTPS origin. For a publicly trusted remote server, the base Compose file requires no neighboring files or external Docker network. For a local self-signed server, use the optional local-server overlay described below; TLS verification stays enabled.
 3. Start `docker compose up --build -d bot`. Put an HTTPS reverse proxy in front of this service, routing `/interactions` to port 18445. Set the public URL ending in `/interactions` as the application’s Interactions Endpoint URL. Discord’s signed PING is supported.
 4. [Register the commands](#register-discord-commands) using `./register` from this directory.
-5. In Gameroom, connect the relay and choose Link Discord. Enter its one-time code with `/linkrelay code:…`. The code expires after five minutes. Run `/stream`, optionally with the exact name of a saved client preset.
+5. In Gameroom, connect the relay and choose Link Discord. Enter its one-time code with `/linkrelay code:…`. The code expires after five minutes. Run `/stream`.
 
 ### Local server connection
 
@@ -174,8 +184,7 @@ Requests use `Authorization: Bearer BOT_CONTROL_TOKEN`:
 Settings use integer pixels, frames per second, integer kbps (`60000` = 60 Mbps), and `av1`, `hevc`, or `h264`. The source host is preserved from the server’s proposed settings. Failures use `{error,message}`. The bot waits up to 60 seconds for the first video frame before privately reporting a timeout.
 
 Live setup requires the configured Discord application, server installation,
-and a publicly reachable interaction endpoint. Registration remains an explicit
-step rather than a startup side effect. Local checks do not replace testing
+and a publicly reachable interaction endpoint. Local checks do not replace testing
 `/linkrelay`, `/stream`, and `/stopstream` with your own Discord account.
 
 For this workspace's local test instance, connection results are recorded in

@@ -17,8 +17,9 @@ one hour and use Secure, HttpOnly cookies. Serve the admin page over HTTPS.
 
 For unattended Discord enrollment, set `DISCORD_ENABLED=true`, the application
 ID/public key, `PUBLIC_URL`, and `DISCORD_GUILD_IDS` as a comma-separated list
-of Discord server IDs. Members invoking `/stream` in an authorized server can
-receive a private, one-use invitation valid for ten minutes. Redeeming it also
+of Discord server IDs. Members invoking `/stream` in an authorized server receive
+the public **Server URL** and a private, one-use **Enrollment token** valid for
+ten minutes, along with the steps to enroll and connect. Redeeming it also
 links the presenter to that Discord account. The command waits up to five
 minutes for the presenter to connect, then continues with saved settings, a
 preset, or the existing settings form.
@@ -26,8 +27,10 @@ The watch link is posted in the channel where the request was made. Existing
 manually enrolled presenters can use `/linkrelay`. The server uses the legacy
 `DISCORD_GUILD_ID` as a fallback when `DISCORD_GUILD_IDS` is empty.
 
-After deploying this version, run `./discord/register SERVER_ID` to update
-[Discord's command list](discord/README.md#register-discord-commands).
+Set `DISCORD_BOT_TOKEN` to sync Discord's commands on startup. The running
+instance checks each server in `DISCORD_GUILD_IDS` and updates its command list
+if it differs from the definitions shipped with that instance.
+[Discord setup](discord/README.md#register-discord-commands)
 
 Each stream owner sets **Stream password** in the presenter. Ordinary viewing
 links require that password. The server stores a salted scrypt hash, and a
@@ -279,8 +282,8 @@ control service as the authenticated HTTP API, preserving ownership and stream
 preferences without a loopback HTTP request.
 
 The embedded module needs neither a separate listener nor a bot-to-server
-service token. `DISCORD_BOT_TOKEN` is needed only for explicit command
-registration/setup; startup does not edit Discord's application or commands.
+service token. The optional `DISCORD_BOT_TOKEN` authorizes startup command sync
+for the configured Discord servers.
 The ordinary `tests` service checks both enabled and disabled operation.
 To disable Discord from the repository root:
 

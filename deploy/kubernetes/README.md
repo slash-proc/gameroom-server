@@ -74,9 +74,9 @@ ones; placing `bootstrap.env` last preserves the server's generated tokens.
 `ADMIN_TOKEN` is required. `BOT_CONTROL_TOKEN` is optional and is generated
 when omitted. Presenter enrollment tokens are generated after signing into
 `https://<server>/admin` with the admin token; they are not environment settings.
-The Discord
-application ID and public key must either both be present or both be absent.
-Other variables, including `DISCORD_BOT_TOKEN`, are omitted.
+The Discord application ID and public key must either both be present or both
+be absent. When present, `DISCORD_BOT_TOKEN` is written to the
+`gameroom-discord` Secret for startup command sync.
 Stream passwords are set by relay owners in the presenter. They are not server
 environment settings and are not part of this Secret.
 Set `DISCORD_GUILD_IDS` in the `gameroom-discord` Secret to a comma-separated
@@ -167,8 +167,8 @@ The same `<DOCKERHUB_USERNAME>/gameroom:X.Y.Z` image supports both modes. Keep t
 configured in `base/deployment.yaml`; the Discord overlay does not replace it.
 Create the `gameroom-discord` Secret with `DISCORD_APPLICATION_ID` and
 `DISCORD_PUBLIC_KEY`; `discord-secret.example.yaml` shows its shape. These values
-configure request verification. The Discord bot token is only needed by the
-separate, explicit command-registration step and is not mounted into this pod.
+configure request verification. Add `DISCORD_BOT_TOKEN` and
+`DISCORD_GUILD_IDS` to sync commands for those Discord servers on startup.
 
 ```sh
 kubectl kustomize overlays/discord
@@ -177,10 +177,9 @@ kubectl apply -k overlays/discord
 
 The overlay sets `DISCORD_ENABLED=true` and loads the integration inside the
 same server process. Set the application's Discord interaction endpoint to
-`https://YOUR_HOST/discord/interactions`. From the repository root on your
-workstation, run `./discord/register SERVER_ID` for each installed Discord
-server. The script sends the request directly to Discord. The bot posts watch
-links in the channel where the request was made.
+`https://YOUR_HOST/discord/interactions`. With startup sync configured, the
+running pod updates guild commands that differ from its own definitions. The
+bot posts watch links in the channel where the request was made.
 See [command registration](../../discord/README.md#register-discord-commands).
 
 The base sets `DISCORD_ENABLED=false` and needs no Discord credentials.
