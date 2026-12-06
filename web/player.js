@@ -1,8 +1,8 @@
 import { MediaCore } from '/core.js';
 
 const $ = id => document.getElementById(id);
-const room = location.pathname.match(/^\/r\/([A-Za-z0-9_-]+)$/)?.[1];
-const viewerToken = new URLSearchParams(location.hash.slice(1)).get('token') || '';
+let room = window.gameroomActivity?.room_id || location.pathname.match(/^\/r\/([A-Za-z0-9_-]+)$/)?.[1];
+let viewerToken = window.gameroomActivity?.token || new URLSearchParams(location.hash.slice(1)).get('token') || '';
 let viewerAuthorized = false;
 // Link secrets stay in the fragment and WebSocket subprotocol: they never enter
 // HTTP request URLs, access logs, or Discord's link preview requests.
@@ -54,11 +54,33 @@ $('password-form').addEventListener('submit', async event => {
   } catch (error) { $('access-status').textContent = error.message; }
   finally { $('unlock-stream').disabled = false; }
 });
+function configureStatus() {
+  const target = $('source-status');
+  const disabled = target.hasAttribute('hx-disable');
+  if (room) target.setAttribute('hx-get', `/status/${room}`);
+  target.removeAttribute('hx-disable');
+  if (disabled) window.htmx?.process(target);
+}
+configureStatus();
 checkViewerAccess();
 const canvas = $('video');
 const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
 let core, socket, video, audio, audioContext, volumeGain, source;
 let generation = 0, revision = -1, muted = true;
+document.addEventListener('gameroom:stream', async event => {
+  if (!window.gameroomActivity) return;
+  const playing = !!socket;
+  stop();
+  room = event.detail.room_id;
+  viewerToken = event.detail.token;
+  configureStatus();
+  if (await checkViewerAccess() && playing) watch();
+});
+document.addEventListener('gameroom:activity-error', event => {
+  if (!window.gameroomActivity) return;
+  stop();
+  showError(new Error(event.detail));
+});
 // Reuse existing volume preferences when upgrading to the new application name.
 let volume = Math.max(0, Math.min(1, Number(localStorage.getItem('gameroom.volume') ?? localStorage.getItem('screenroom.volume') ?? 1)));
 if (!Number.isFinite(volume)) volume = 1;

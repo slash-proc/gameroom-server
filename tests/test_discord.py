@@ -52,6 +52,9 @@ class PlainHttpTests(unittest.IsolatedAsyncioTestCase):
                             self.assertIn("Gameroom", await response.text())
                         async with client.post(url + "/discord/interactions", json={"type": 1}) as response:
                             self.assertEqual(response.status, 404)
+                        for path in ("/activity", "/activity/", "/activity-player.js", "/discord-sdk.js", "/api/discord/activity/config"):
+                            async with client.get(url + path) as response:
+                                self.assertEqual(response.status, 404)
                 finally:
                     server.close()
                     await server.wait_closed()
@@ -111,12 +114,14 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.environment.stop()
         self.directory.cleanup()
 
-    async def interaction(self, data, owner="100", interaction_type=2, guild_id=None):
+    async def interaction(self, data, owner="100", interaction_type=2, guild_id=None, channel_id=None):
         self.sequence += 1
         payload = {"type": interaction_type, "id": str(self.sequence), "token": "test-interaction-token",
                    "application_id": "123456789", "member": {"user": {"id": owner}}, "data": data}
         if guild_id is not None:
             payload["guild_id"] = guild_id
+        if channel_id is not None:
+            payload["channel_id"] = channel_id
         body = json.dumps(payload).encode()
         timestamp = str(int(time.time()))
         headers = {"Content-Type": "application/json", "X-Signature-Timestamp": timestamp,
@@ -242,6 +247,35 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         await self.interaction({"name": "stopstream"})
         await asyncio.wait_for(self.bot.idle(), 5)
         self.assertNotIn(room_id, self.hub.rooms)
+
+    async def test_activity_button_launch_does_not_change_browser_viewing(self):
+        device, control = await self.relay()
+        await self.interaction({"name": "startstream"})
+        command = await self.message(control, "command")
+        room_id = command["room_id"]
+        publisher = await connect(self.ws_url + "/ingest/" + room_id, ssl=self.tls, proxy=None,
+                                  additional_headers={"Authorization": f'Bearer {device["device_token"]}'})
+        self.clients.append(publisher)
+        await publisher.send(source_info("Activity button", 320, 180, 30))
+        await publisher.send(packet(1, self.video[0], 0, 33333, key=True))
+        await asyncio.wait_for(self.bot.idle(), 5)
+        public = next(body for method, _, body in self.transport.calls if method == "POST")
+        controls = public["components"][0]["components"]
+        self.assertEqual([item["label"] for item in controls], ["Watch in browser", "Watch in Discord"])
+        click = {"custom_id": "activity:" + room_id}
+        unavailable = await self.interaction(click, owner="200", interaction_type=3, guild_id="700", channel_id="800")
+        self.assertEqual(unavailable["type"], 4)
+        self.assertEqual(unavailable["data"]["flags"], 64)
+        self.assertIn("DISCORD_CLIENT_SECRET", unavailable["data"]["content"])
+        activity = self.integration.activity
+        activity.client_secret, activity.bot_token = "fake-secret", "fake-token"
+        self.hub.discord_guild_id = "700"
+        launched = await self.interaction(click, owner="200", interaction_type=3, guild_id="700", channel_id="800")
+        self.assertEqual(launched, {"type": 12})
+        self.assertEqual(activity.bindings["700", "800"]["room_id"], room_id)
+        wrong = await self.interaction(click, owner="200", interaction_type=3, guild_id="999", channel_id="800")
+        self.assertEqual(wrong["type"], 4)
+        self.assertEqual(self.hub.rooms[room_id]["status"], "live")
 
     async def test_settings_required_and_discord_preference_share_hub_validation(self):
         device, control = await self.relay(saved=False)

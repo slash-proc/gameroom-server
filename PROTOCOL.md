@@ -141,6 +141,44 @@ preset. If none exist it returns HTTP 409 with
 `{error:"settings_required",message,settings}`. Room polling returns
 `{room_id,status,watch_url?,error?}`. Other failures use `{error,message}`.
 
+## Discord Activity viewing
+
+`DISCORD_ENABLED` also enables `/activity` and the routes below. Activities need
+`DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN`, and `DISCORD_GUILD_ID` in addition to
+the interaction-verification configuration. The browser player remains available
+without these credentials.
+
+| Request | Authentication and response |
+| --- | --- |
+| `GET /api/discord/activity/config` | Public application ID and missing configuration key names |
+| `POST /api/discord/activity/auth` | `{code,code_verifier}`; exchanges the SDK OAuth code, verifies the application, `identify` scope, and user; returns `{access_token,session_token}` |
+| `POST /api/discord/activity/join` | Activity bearer token and `{instance_id}`; verifies actual Discord instance membership and location; returns `{room_id,token,watch_url}` |
+| `GET /api/discord/activity/view` | Activity bearer token; returns the channel's current `{room_id,token,watch_url}` |
+
+The SDK uses the OAuth access token for `authenticate`. Subsequent server
+requests use the opaque Activity session token, kept in memory and hashed on
+the server. Sessions expire with OAuth authorization or after six hours,
+whichever comes first. They cannot call presenter or administrator APIs.
+
+The server checks instance membership through Discord's bot-authenticated
+Activity Instance API. It derives the guild and channel from that response;
+client-supplied user, guild, and channel identities grant no access. Signed
+stream messages and **Watch in Discord** interactions select a live room for
+the channel. A launch responds with Discord interaction callback type 12.
+
+Activity views use the room's existing Discord viewing secret and read-only
+`/watch/<room>` WSS transport. They require no cross-site password cookie. The
+frontend polls the selected room every five seconds and switches playback when
+it changes. Normal browser players keep their selected room. Bindings and
+sessions are in memory and clear on restart; room shutdown revokes viewing.
+
+The Developer Portal mapping `/` to `HOST/activity` routes proxy requests through
+an allowlisted `/activity/` prefix. Only player assets, Activity/viewer APIs,
+room status, and viewer WebSockets are exposed by this prefix. Admin, presenter
+control, and ingest routes are excluded. Both direct and proxy forms use the
+same authentication checks. Missing Activity credentials return a setup error
+without disabling basic interactions or browser viewing.
+
 ## Media records
 
 The publisher's first message is UTF-8 JSON:

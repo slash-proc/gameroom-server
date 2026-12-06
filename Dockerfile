@@ -12,6 +12,15 @@ COPY Cargo.toml Cargo.lock ./
 COPY core ./core
 RUN cargo build --locked --offline --release --target wasm32-unknown-unknown
 
+FROM node:24-slim AS activity
+WORKDIR /src
+ENV TMPDIR=/src/build/tmp npm_config_cache=/src/build/npm-cache
+RUN mkdir -p build/tmp
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY activity ./activity
+RUN npm run build
+
 FROM python:3.14-slim-trixie AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
@@ -23,6 +32,8 @@ COPY web ./web
 COPY discord/gameroom_discord_bot ./gameroom_discord_bot
 COPY discord/LICENSE ./licenses/discord-LICENSE
 COPY --from=wasm /src/target/wasm32-unknown-unknown/release/gamestream_core.wasm ./web/core.wasm
+COPY --from=activity /src/build/discord-sdk.js ./web/discord-sdk.js
+COPY --from=activity /src/node_modules/@discord/embedded-app-sdk/LICENSE.md ./licenses/discord-embedded-sdk-LICENSE
 RUN mkdir -p build/tmp data/tls data/control
 EXPOSE 18443
 CMD ["python", "-m", "server.app"]

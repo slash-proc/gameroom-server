@@ -16,5 +16,7 @@ target
 **/*.egg-info
 **/*.py[cod]
 web/core.wasm
+web/discord-sdk.js
+node_modules
 deploy/kubernetes/secrets.yaml
 deploy/kubernetes/.gameroom-secrets.*

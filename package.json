@@ -1,0 +1,13 @@
+{
+  "name": "gameroom-activity",
+  "private": true,
+  "scripts": {
+    "build": "esbuild activity/sdk.js --bundle --format=esm --minify --target=chrome110 --legal-comments=inline --outfile=build/discord-sdk.js"
+  },
+  "dependencies": {
+    "@discord/embedded-app-sdk": "2.5.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

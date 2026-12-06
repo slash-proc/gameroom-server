@@ -123,6 +123,26 @@ class HttpServer:
     async def route(self, request):
         path = request.path
         upgrade = request.headers.get("Upgrade", "").lower() == "websocket"
+        if path in ("/activity", "/activity/"):
+            if self.discord is None:
+                raise ApiError(404, "discord_disabled", "Discord integration is not enabled")
+            response = self.static("/", request)
+            response.body = response.body.replace(b'src="/player.js"', b'src="/activity-player.js"')
+            response.body = response.body.replace(b'hx-get="/status"', b'hx-get="/status" hx-disable')
+            response.headers.pop("Content-Length", None)
+            return response
+        if path.startswith("/activity/"):
+            target = path.removeprefix("/activity")
+            assets = ("/appearance.js", "/style.css", "/activity-player.js", "/discord-sdk.js", "/player.js", "/core.js", "/core.wasm", "/vendor/htmx.min.js")
+            if self.discord is None or not (target in assets or target.startswith(("/api/discord/activity/", "/api/viewer/", "/status/", "/watch/"))):
+                raise ApiError(404, "not_found", "Activity resource not found")
+            return await self.route(request.clone(rel_url=target))
+        if path.startswith("/api/discord/activity/"):
+            if self.discord is None:
+                raise ApiError(404, "discord_disabled", "Discord integration is not enabled")
+            return await self.discord.activity.handle(request)
+        if path in ("/activity-player.js", "/discord-sdk.js") and self.discord is None:
+            raise ApiError(404, "discord_disabled", "Discord integration is not enabled")
         if path.startswith("/api/admin/"):
             return await self.admin.handle(request)
         if path.startswith("/api/viewer/"):

@@ -157,6 +157,17 @@ docker compose --profile test run --no-deps --rm browser python tests/appearance
 It also runs an isolated source/server, with screenshots and results in
 `build/browser/appearance`.
 
+The Activity check mocks Discord's SDK and API while exercising real WSS/WASM
+playback, browser password access, channel stream switching, and browser fallback:
+
+```sh
+docker compose --profile test run --build --no-deps --rm browser python tests/activity_browser.py
+```
+
+Results go to `build/browser/activity`. This does not contact Discord. The image
+build bundles the pinned official Embedded App SDK with esbuild; Node.js is
+used only during the build and is absent from the runtime image.
+
 ## Contract and source
 
 The canonical cross-project contract is [PROTOCOL.md](PROTOCOL.md). The presenter
@@ -207,8 +218,9 @@ control service as the authenticated HTTP API, preserving ownership and stream
 preferences without a loopback HTTP request.
 
 The embedded module needs neither a separate listener nor a bot-to-server
-service token. `DISCORD_BOT_TOKEN` is needed only for explicit command
-registration/setup; startup does not edit Discord's application or commands.
+service token. Basic HTTP interactions need no bot token. Activities use
+`DISCORD_BOT_TOKEN` to verify Activity participants; explicit command registration
+also uses it. Startup does not edit Discord's application or commands.
 The ordinary `tests` service checks both enabled and disabled operation.
 To disable Discord from the repository root:
 
@@ -219,6 +231,45 @@ DISCORD_ENABLED=false docker compose --env-file discord/.env up -d server
 Changing the flag recreates the server container; no image change is needed.
 Device identities, Discord ownership, and presets remain in the same data
 directory. Active rooms end when the server restarts.
+
+### Watch in Discord
+
+With `DISCORD_ENABLED=true`, new live-stream messages include **Watch in browser**
+and **Watch in Discord**. Both use the same read-only player and WSS/WASM media
+path. There is no separate Activity flag or image.
+
+Configure the same Discord application:
+
+1. Enable Activities in the Developer Portal and select the supported platforms.
+2. Add a URL mapping with prefix `/` and target `YOUR_HOST/activity`, for example
+   `watch.example.com/activity`. Use the public hostname without `https://` in
+   the mapping target. The server must be reachable over public HTTPS/WSS.
+3. Set `DISCORD_CLIENT_SECRET` from OAuth2, `DISCORD_BOT_TOKEN` from Bot, and
+   `DISCORD_GUILD_ID` to the server allowed to watch. Keep these in the private
+   environment file or Kubernetes Secret. Recreate the server container.
+4. Ensure the application has an OAuth2 redirect URI configured. Discord's
+   Activity guide uses `https://127.0.0.1` as a placeholder; the embedded SDK
+   handles the authorization flow.
+
+See Discord's [Activity setup guide](https://github.com/discord/discord-api-docs/blob/main/developers/activities/building-an-activity.mdx).
+Enabling Activities does not add a slash command, so existing commands do not
+need re-registration for this change. Existing stream messages are not edited.
+Missing Activity credentials produce a setup error when its button is used;
+ordinary Discord controls and browser playback continue to work.
+
+The selected stream belongs to a Discord channel. Clicking **Watch in Discord**
+on another live-stream message selects that stream for Activity viewers in the
+channel. They check for changes every five seconds. Browser viewers keep their
+selected stream. Channel selections and Activity sessions reset on server restart.
+
+The backend verifies OAuth identity and Activity membership with Discord before
+issuing viewing access. Activity sessions are read-only and do not enroll or
+control a presenter. **Open in browser** opens the existing Discord viewing link
+when playback is better supported outside Discord.
+
+Local checks use mocked Discord authorization and real WSS/WASM video. Actual
+Discord OAuth, proxy throughput, codecs, and 4K/120 playback require a live test.
+Unverified Activities are subject to Discord's developer/tester access rules.
 
 ## Kubernetes example
 

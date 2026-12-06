@@ -26,8 +26,12 @@ Enabled runtime configuration requires `DISCORD_APPLICATION_ID` and
 `DISCORD_PUBLIC_KEY`. The feature flag controls whether the module is
 loaded. The server calls its own control service directly, so embedded operation
 does not need `GAMEROOM_URL`, `BOT_CONTROL_TOKEN`, or a bot-specific trusted CA.
-`DISCORD_BOT_TOKEN` is still used only for the explicit command-registration
-module. Viewer authorization and the native client's Allow Discord preference
+Basic signed interactions do not require `DISCORD_BOT_TOKEN`. The embedded
+Activity uses it to verify participants, and also requires
+`DISCORD_CLIENT_SECRET` and `DISCORD_GUILD_ID`. See
+[Watch in Discord](../README.md#watch-in-discord) for portal and URL mapping setup.
+Activity support follows `DISCORD_ENABLED`; there is no separate feature flag.
+Viewer authorization and the native client's Allow Discord preference
 are checked by the shared control service.
 
 The package exposes these embedding interfaces:
@@ -38,6 +42,9 @@ The package exposes these embedding interfaces:
   `callback(path, body)` for controls. The callback returns
   `transport.Response(status, body)`; non-success responses retain the same
   error handling and settings form as the standalone HTTPS API.
+- The embedded server supplies `activity_handler=callback` to add the
+  **Watch in Discord** button and launch the Activity from signed interactions.
+  Without that callback, standalone bot messages retain browser viewing only.
 - `http.interaction_handler(public_key, bot)` returns an aiohttp route handler.
   The host mounts it at its chosen route. It validates signatures and JSON and
   enforces a 64 KiB request limit, including chunked requests, independently of

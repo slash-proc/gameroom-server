@@ -153,6 +153,8 @@ class Broadcast:
             "/admin.js": ("admin.js", "text/javascript"),
             "/admin.css": ("admin.css", "text/css"),
             "/player.js": ("player.js", "text/javascript"),
+            "/activity-player.js": ("activity-player.js", "text/javascript"),
+            "/discord-sdk.js": ("discord-sdk.js", "text/javascript"),
             "/appearance.js": ("appearance.js", "text/javascript"),
             "/core.js": ("core.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),

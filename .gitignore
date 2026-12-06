@@ -7,4 +7,6 @@ target/
 *.egg-info/
 *.py[cod]
 web/core.wasm
+web/discord-sdk.js
+node_modules/
 /core.[0-9]*
