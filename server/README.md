@@ -91,16 +91,10 @@ Optional in-process Discord
 
 The server image includes Discord support. Set `DISCORD_ENABLED=true` to mount
 the signed interaction endpoint at `/discord/interactions` on this listener. Only
-`DISCORD_APPLICATION_ID` and `DISCORD_PUBLIC_KEY` are required for basic interactions.
+`DISCORD_APPLICATION_ID` and `DISCORD_PUBLIC_KEY` are required for its runtime.
 It calls the same ownership/control service directly, so no HTTP loopback or
 bot service token is needed internally. The module and its HTTP route are
 not loaded when `DISCORD_ENABLED=false`, the default. No image change is needed.
-
-The same flag enables `/activity` and the Activity authentication API. In-Discord
-viewing additionally needs `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN`, and
-`DISCORD_GUILD_ID`, plus the Developer Portal URL mapping described in the
-[project README](../README.md#watch-in-discord). The bot token verifies Activity
-membership; it is not an administrator or presenter credential.
 
 `TLS_ENABLED=false` serves HTTP for an ingress that terminates public TLS.
 Public client URLs and `PUBLIC_URL` remain HTTPS. Direct deployments use the

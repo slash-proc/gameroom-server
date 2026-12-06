@@ -37,12 +37,11 @@ class ApiError(Exception):
 
 
 class GameroomBot:
-    def __init__(self, server, token, application_id, transport, *, api_handler=None, activity_handler=None, pause=asyncio.sleep, now=time.time):
+    def __init__(self, server, token, application_id, transport, *, api_handler=None, pause=asyncio.sleep, now=time.time):
         self.server = server.rstrip("/")
         self.token, self.application_id, self.transport = token, application_id, transport
         self.pause, self.now = pause, now
         self.api_handler = api_handler
-        self.activity_handler = activity_handler
         self.sessions, self.recent, self.jobs = {}, {}, set()
         self.enrolling = set()
 
@@ -179,15 +178,9 @@ class GameroomBot:
                         parsed = urlsplit(link)
                         if parsed.scheme != "https" or not parsed.hostname:
                             raise RuntimeError("The server returned a watch link without HTTPS.")
-                        controls = [{"type": 2, "style": 5, "label": "Watch in browser", "url": link}]
-                        if self.activity_handler is not None:
-                            if interaction.get("guild_id") and interaction.get("channel_id"):
-                                await self.activity_handler({"action": "publish", "room_id": room,
-                                    "guild_id": interaction["guild_id"], "channel_id": interaction["channel_id"]})
-                            controls.append(button("Watch in Discord", f"activity:{room}", 1))
                         await self.discord(interaction, {"content": "The stream is live.", "embeds": [{"color": COLOR,
                             "title": "Gameroom stream", "description": f"[Open player]({link})\nAnyone with this link can watch until the stream ends."}],
-                            "components": [{"type": 1, "components": controls}]}, followup=True)
+                            "components": [{"type": 1, "components": [{"type": 2, "style": 5, "label": "Watch stream", "url": link}]}]}, followup=True)
                         await self.discord(interaction, {"content": "Stream live. Use `/stopstream` to stop.", "components": [], "embeds": []})
                         return
                     if state.get("status") in ("error", "stopped", "offline"):
@@ -240,14 +233,6 @@ class GameroomBot:
                 return ephemeral("Unknown command.")
             return {"type": 5, "data": {"flags": 64}}
         action, _, identifier = str(data.get("custom_id", "")).partition(":")
-        if interaction.get("type") == 3 and action == "activity":
-            if self.activity_handler is None:
-                return ephemeral("Discord Activity is unavailable on this server.")
-            result = await self.activity_handler({"action": "launch", "room_id": identifier,
-                                                "guild_id": interaction.get("guild_id"), "channel_id": interaction.get("channel_id")})
-            if result.status != 200:
-                return ephemeral(result.body.get("message", "Discord Activity is unavailable."))
-            return {"type": 12}
         session = self.sessions.get(identifier)
         if session is None or session.expires < self.now():
             return ephemeral("This setup has expired. Run `/stream` again.")

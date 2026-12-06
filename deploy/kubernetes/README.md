@@ -76,8 +76,7 @@ when omitted. Presenter enrollment tokens are generated after signing into
 `https://<server>/admin` with the admin token; they are not environment settings.
 The Discord
 application ID and public key must either both be present or both be absent.
-The converter also includes `DISCORD_GUILD_ID`, `DISCORD_CLIENT_SECRET`, and
-`DISCORD_BOT_TOKEN` when present. Other variables are omitted.
+Other variables, including `DISCORD_BOT_TOKEN`, are omitted.
 Stream passwords are set by relay owners in the presenter. They are not server
 environment settings and are not part of this Secret.
 Set `DISCORD_GUILD_ID` in the Discord Secret to allow members of that server
@@ -170,10 +169,8 @@ The same `<DOCKERHUB_USERNAME>/gameroom:X.Y.Z` image supports both modes. Keep t
 configured in `base/deployment.yaml`; the Discord overlay does not replace it.
 Create the `gameroom-discord` Secret with `DISCORD_APPLICATION_ID` and
 `DISCORD_PUBLIC_KEY`; `discord-secret.example.yaml` shows its shape. These values
-configure request verification. For in-Discord playback, also include
-`DISCORD_GUILD_ID`, `DISCORD_CLIENT_SECRET`, and `DISCORD_BOT_TOKEN`. The overlay
-loads these optional keys from the same Secret. The bot token verifies Activity
-participants and is also used by the explicit command-registration tool.
+configure request verification. The Discord bot token is only needed by the
+separate, explicit command-registration step and is not mounted into this pod.
 
 ```sh
 kubectl kustomize overlays/discord
@@ -185,12 +182,6 @@ same server process. Set the application's Discord interaction endpoint to
 `https://YOUR_HOST/discord/interactions`. Register its commands explicitly for
 the intended guild using the bot project's registration command. Startup never
 registers commands or edits the Discord application.
-
-For Activities, enable them in the Developer Portal and map prefix `/` to
-`YOUR_HOST/activity`. No separate deployment or feature flag is needed. See
-[Watch in Discord](../../README.md#watch-in-discord) for the full setup and live
-validation requirements. Basic Discord interactions still work if the optional
-Activity credentials are absent.
 
 The base sets `DISCORD_ENABLED=false` and needs no Discord credentials.
 To disable it again, apply the base configuration. Both modes use the same

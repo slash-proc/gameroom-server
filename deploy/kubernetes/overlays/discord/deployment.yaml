@@ -8,18 +8,6 @@ spec:
       containers:
         - name: server
           env:
-            - name: DISCORD_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: gameroom-discord
-                  key: DISCORD_CLIENT_SECRET
-                  optional: true
-            - name: DISCORD_BOT_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: gameroom-discord
-                  key: DISCORD_BOT_TOKEN
-                  optional: true
             - name: DISCORD_GUILD_ID
               valueFrom:
                 secretKeyRef:

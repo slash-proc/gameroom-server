@@ -24,6 +24,11 @@ at startup; do not introduce separate server image variants for it.
 Keep its environment settings in `compose.yaml`; do not add a separate Discord
 Compose file.
 
+Discord integration uses stream controls and browser viewing links for a private
+friends group. Keep playback in the web player. Discord Activities were removed
+because their member limits and developer verification requirements do not fit
+this use case; do not reintroduce them without an explicit change in requirements.
+
 Keep UI copy minimal and factual. Controls have names, facts have labeled values,
 and status/error messages are short. Do not add taglines, explanatory captions,
 filler panels, interpuncts, or em dashes to the interface.

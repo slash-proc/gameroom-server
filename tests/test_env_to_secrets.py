@@ -54,7 +54,7 @@ class SecretConversionTests(unittest.TestCase):
                          "DISCORD_APPLICATION_ID=123456\r\n"
                          "DISCORD_GUILD_ID=987654321\r\n"
                          f"DISCORD_PUBLIC_KEY={'ab' * 32}\r\n"
-                         "DISCORD_BOT_TOKEN=activity-bot-token\r\nDISCORD_CLIENT_SECRET=activity-client-secret\r\nPUBLIC_URL=https://example.com\r\n")
+                         "DISCORD_BOT_TOKEN=must-not-copy\r\nPUBLIC_URL=https://example.com\r\n")
         second = self.env("second.env", 'ADMIN_TOKEN="quoted \\"token\\" \\\\value\\nline"\n')
         result = self.run_converter(first, second, extra=("--namespace", "gameroom-eu"))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -63,9 +63,9 @@ class SecretConversionTests(unittest.TestCase):
                          "values": {"ADMIN_TOKEN": 'quoted "token" \\value\nline',
                                     "BOT_CONTROL_TOKEN": "service # token"}})
         self.assertEqual(discord["name"], "gameroom-discord")
-        self.assertEqual(discord["values"], {"DISCORD_APPLICATION_ID": "123456", "DISCORD_PUBLIC_KEY": "ab" * 32, "DISCORD_GUILD_ID": "987654321", "DISCORD_BOT_TOKEN": "activity-bot-token", "DISCORD_CLIENT_SECRET": "activity-client-secret"})
+        self.assertEqual(discord["values"], {"DISCORD_APPLICATION_ID": "123456", "DISCORD_PUBLIC_KEY": "ab" * 32, "DISCORD_GUILD_ID": "987654321"})
         self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
-        self.assertNotIn("PUBLIC_URL", self.output.read_text())
+        self.assertNotIn("must-not-copy", self.output.read_text())
         self.assertNotIn("RELAY_ENROLLMENT_PASSWORD", self.output.read_text())
         self.assertNotIn("quoted", result.stdout + result.stderr)
 
