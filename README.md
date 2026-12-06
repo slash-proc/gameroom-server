@@ -18,12 +18,12 @@ one hour and use Secure, HttpOnly cookies. Serve the admin page over HTTPS.
 For unattended Discord enrollment, set `DISCORD_ENABLED=true`, the application
 ID/public key, `PUBLIC_URL`, and `DISCORD_GUILD_IDS` as a comma-separated list
 of Discord server IDs. Members invoking `/stream` in an authorized server receive
-the public **Server URL** and a private, one-use **Enrollment token** valid for
-ten minutes, along with the steps to enroll and connect. Redeeming it also
-links the presenter to that Discord account. The command waits up to five
-minutes for the presenter to connect, then continues with saved settings, a
-preset, or the existing settings form.
-The watch link is posted in the channel where the request was made. Existing
+the public **Server URL** and a private, one-use **Token** valid for ten minutes.
+They enter those values and a **Name** in Gameroom, then select **Connect**.
+Redeeming the token also links the presenter to that Discord account. The
+command waits up to five minutes for the presenter to connect, then starts
+the stream with the presenter's current settings. When video is live, the bot
+posts a one-click watch link in the channel where the request was made. Existing
 manually enrolled presenters can use `/linkrelay`. The server uses the legacy
 `DISCORD_GUILD_ID` as a fallback when `DISCORD_GUILD_IDS` is empty.
 

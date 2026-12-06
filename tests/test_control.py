@@ -81,19 +81,17 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
     async def link(self, client, user_id):
         await client.send(json.dumps({"type": "action", "action": "link", "request_id": "link-test"}))
         code = (await self.message(client, "link"))["code"]
+        self.assertEqual((await self.message(client, "result"))["request_id"], "link-test")
         status, body = await self.api("/api/discord/link", {"user_id": user_id, "code": code})
         self.assertEqual(status, 200)
         return code
 
-    async def test_saved_settings_live_readonly_room_and_revocation(self):
+    async def test_discord_start_live_readonly_room_and_revocation(self):
         device, control = await self.relay(presets=[])
         code = await self.link(control, "100")
         status, body = await self.api("/api/discord/link", {"user_id": "200", "code": code})
         self.assertEqual(status, 400, "Link codes must be one use")
-        status, body = await self.api("/api/discord/stream", {"user_id": "100"})
-        self.assertEqual(status, 409)
-        self.assertEqual(body["error"], "settings_required")
-        status, state = await self.api("/api/discord/stream", {"user_id": "100", "settings": QUALITY, "save_settings": True})
+        status, state = await self.api("/api/discord/stream", {"user_id": "100"})
         self.assertEqual(status, 202)
         self.assertNotIn("watch_url", state, "Do not advertise a link before the first keyframe")
         room_id = state["room_id"]
@@ -142,12 +140,10 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stopped["status"], "stopped")
         with self.assertRaises(InvalidStatus):
             await self.socket(f"/watch/{room_id}", protocols=["gameroom", f"token.{token}"])
-        # Save settings makes the next /stream immediate, with a fresh room/link.
+        # A new /stream creates a fresh room and link.
         status, restarted = await self.api("/api/discord/stream", {"user_id": "100"})
         self.assertEqual(status, 202)
         self.assertNotEqual(restarted["room_id"], room_id)
-        # Starting from saved settings must keep the relay eligible for the next
-        # Discord start instead of implicitly unchecking Save settings.
         status, again = await self.api("/api/discord/stream", {"user_id": "100"})
         self.assertEqual(status, 202)
         self.assertEqual(again["room_id"], restarted["room_id"])
@@ -173,20 +169,13 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(current["status"], "error")
         self.assertEqual(current["error"], "Current capture failed")
-        # Explicitly clearing Save settings removes that eligibility.
-        status, _ = await self.api("/api/discord/stream", {"user_id": "100", "settings": QUALITY,
-                                                         "save_settings": False})
-        self.assertEqual(status, 202)
-        status, body = await self.api("/api/discord/stream", {"user_id": "100"})
-        self.assertEqual(status, 409)
-        self.assertEqual(body["error"], "settings_required")
 
-    async def test_identity_separation_ownership_presets_and_local_config_sync(self):
+    async def test_identity_separation_ownership_and_local_config_sync(self):
         first, first_control = await self.relay(saved=True)
         second, second_control = await self.relay("Another PC")
         await self.link(first_control, "100")
         await self.link(second_control, "200")
-        status, first_room = await self.api("/api/discord/stream", {"user_id": "100", "preset": "Desktop"})
+        status, first_room = await self.api("/api/discord/stream", {"user_id": "100"})
         self.assertEqual(status, 202)
         room_id = first_room["room_id"]
         status, _ = await self.api(f"/api/rooms/{room_id}?user_id=200", method="GET")
@@ -197,8 +186,6 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 401, "Device credentials cannot impersonate the bot")
         status, _ = await self.api("/api/devices", {"name": "Bad"}, self.app.control.bot_token)
         self.assertEqual(status, 401, "Bot credentials cannot enroll relays")
-        status, _ = await self.api("/api/discord/stream", {"user_id": "200", "preset": "Missing"})
-        self.assertEqual(status, 404)
         # Local GUI changes synchronize repeatedly without reconnecting.
         await second_control.send(json.dumps({"type": "hello", "settings": QUALITY, "saved": True,
                                              "presets": [], "allow_discord": False}))
@@ -211,36 +198,29 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(second["device_token"], stored)
         self.assertIn("token_hash", stored)
 
-    async def test_automatic_preset_selection_and_saved_settings_priority(self):
-        first = {**QUALITY, "width": 640, "height": 360}
-        saved = {**QUALITY, "width": 1920, "height": 1080}
-        presets = [{"name": "First", "settings": first}, {"name": "Selected", "settings": QUALITY}]
+    async def test_discord_uses_current_relay_settings_and_ignores_old_overrides(self):
+        other = {**QUALITY, "width": 640, "height": 360}
+        presets = [{"name": "Other", "settings": other}]
         _, control = await self.relay(saved=False, presets=presets)
         await self.link(control, "100")
-        # An unsaved relay with a preset starts with no options or extra prompts.
         status, _ = await self.api("/api/discord/stream", {"user_id": "100"})
         self.assertEqual(status, 202)
-        self.assertEqual((await self.message(control, "command"))["settings"], QUALITY)
-        # If no preset matches the current GUI settings, the first is default.
-        await control.send(json.dumps({"type": "hello", "settings": saved, "saved": False,
+        command = await self.message(control, "command")
+        self.assertEqual(command["settings"], QUALITY)
+        self.assertFalse(command["save_settings"])
+
+        current = {**QUALITY, "width": 1920, "height": 1080}
+        await control.send(json.dumps({"type": "hello", "settings": current, "saved": True,
                                        "presets": presets, "allow_discord": True}))
         while "device_id" not in await self.message(control, "state"):
             pass
-        status, _ = await self.api("/api/discord/stream", {"user_id": "100"})
+        status, _ = await self.api("/api/discord/stream", {
+            "user_id": "100", "preset": "Other", "settings": other, "save_settings": False,
+        })
         self.assertEqual(status, 202)
-        self.assertEqual((await self.message(control, "command"))["settings"], first)
-        # Saved settings take priority over the automatic preset fallback.
-        await control.send(json.dumps({"type": "hello", "settings": saved, "saved": True,
-                                       "presets": presets, "allow_discord": True}))
-        while "device_id" not in await self.message(control, "state"):
-            pass
-        status, _ = await self.api("/api/discord/stream", {"user_id": "100"})
-        self.assertEqual(status, 202)
-        self.assertEqual((await self.message(control, "command"))["settings"], saved)
-        # An explicit named preset overrides saved settings.
-        status, _ = await self.api("/api/discord/stream", {"user_id": "100", "preset": "First"})
-        self.assertEqual(status, 202)
-        self.assertEqual((await self.message(control, "command"))["settings"], first)
+        command = await self.message(control, "command")
+        self.assertEqual(command["settings"], current)
+        self.assertTrue(command["save_settings"])
 
     async def test_legacy_switch_and_invalid_quality(self):
         self.server.legacy_enabled = False
@@ -250,11 +230,13 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(failure.exception.response.status_code, 404)
         device, control = await self.relay()
         await self.link(control, "100")
-        status, body = await self.api("/api/discord/stream", {"user_id": "100", "settings": {**QUALITY, "fps": True}})
-        self.assertEqual(status, 400)
-        self.assertEqual(body["error"], "invalid_settings")
+        await control.send(json.dumps({"type": "action", "action": "start", "request_id": "bad-quality",
+                                       "settings": {**QUALITY, "fps": True}}))
+        result = await self.message(control, "result")
+        self.assertEqual(result["request_id"], "bad-quality")
+        self.assertEqual(result["error"], "invalid_settings")
         # The compatibility switch never disables the authenticated room path.
-        status, body = await self.api("/api/discord/stream", {"user_id": "100", "settings": QUALITY})
+        status, body = await self.api("/api/discord/stream", {"user_id": "100"})
         self.assertEqual(status, 202)
         publisher = await self.socket(f'/ingest/{body["room_id"]}', device["device_token"])
         await publisher.send(source_info("Authenticated relay", 320, 180, 30))

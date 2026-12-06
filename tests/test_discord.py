@@ -209,7 +209,7 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
                 return item
         self.fail(f"No {kind} message")
 
-    async def relay(self, saved=True, allow=True):
+    async def relay(self, allow=True):
         async with self.http.post(self.url + "/api/admin/enrollments", json={"name": "Embedded test"},
                                  headers={"Authorization": f"Bearer {self.hub.admin_token}", "X-Gameroom-Admin": "1"}) as response:
             self.assertEqual(response.status, 201)
@@ -222,8 +222,8 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
                                additional_headers={"Authorization": f'Bearer {device["device_token"]}'})
         self.clients.append(client)
         await self.message(client, "connected")
-        await client.send(json.dumps({"type": "hello", "settings": QUALITY, "saved": saved,
-                                      "presets": [], "allow_discord": allow}))
+        await client.send(json.dumps({"type": "hello", "settings": QUALITY, "saved": False,
+                                      "presets": [], "allow_discord": allow, "stream_password": "presenter-only-password"}))
         await self.message(client, "state")
         await client.send('{"type":"action","action":"link"}')
         code = (await self.message(client, "link"))["code"]
@@ -248,14 +248,14 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         webhook = f"https://discord.com/api/v10/webhooks/123456789/test-interaction-{self.sequence}"
         self.assertEqual(reply, {"type": 5, "data": {"flags": 64}})
         async with asyncio.timeout(5):
-            while not any("**Enrollment token**" in call[2].get("content", "") for call in self.transport.calls[first_call:]):
+            while not any("**Token**\n```" in call[2].get("content", "") for call in self.transport.calls[first_call:]):
                 await asyncio.sleep(0.01)
         method, url, delivery = next(call for call in self.transport.calls[first_call:]
-                                     if "**Enrollment token**" in call[2].get("content", ""))
+                                     if "**Token**\n```" in call[2].get("content", ""))
         self.assertEqual((method, url), ("PATCH", webhook + "/messages/@original"))
-        token = delivery["content"].split("**Enrollment token**\n```\n", 1)[1].split("\n```", 1)[0]
+        token = delivery["content"].split("**Token**\n```\n", 1)[1].split("\n```", 1)[0]
         self.assertIn("**Server URL**\n```\nhttps://watch.example.com\n```\n", delivery["content"])
-        self.assertIn("**Enroll device**, then select **Connect**", delivery["content"])
+        self.assertIn("Enter the **Server URL**, **Token**, and **Name**, then select **Connect**.", delivery["content"])
         self.assertNotIn(self.hub.admin_token, delivery["content"])
         self.assertFalse(any(method == "POST" for method, _, _ in self.transport.calls[first_call:]))
         return token, webhook, first_call
@@ -276,7 +276,7 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
                                 additional_headers={"Authorization": f'Bearer {device["device_token"]}'})
         self.clients.append(control)
         await self.message(control, "connected")
-        await control.send(json.dumps({"type": "hello", "settings": QUALITY, "saved": True, "presets": [], "allow_discord": True}))
+        await control.send(json.dumps({"type": "hello", "settings": QUALITY, "saved": False, "presets": [], "allow_discord": True}))
         command = await self.message(control, "command")
         publisher = await connect(self.ws_url + "/ingest/" + command["room_id"], ssl=self.tls, proxy=None,
                                   additional_headers={"Authorization": f'Bearer {device["device_token"]}'})
@@ -288,6 +288,7 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         public = [(url, body) for method, url, body in self.transport.calls[first_call:] if method == "POST"]
         self.assertEqual(len(public), 1)
         self.assertEqual(public[0][0], webhook + "?wait=true")
+        self.assertEqual(public[0][1]["flags"], 0)
         self.assertIn("https://watch.example.com/r/", public[0][1]["components"][0]["components"][0]["url"])
         self.assertNotIn(token, json.dumps(public))
 
@@ -318,10 +319,13 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_signed_commands_use_local_rooms_and_preserve_ownership(self):
         device, control = await self.relay()
+        first_call = len(self.transport.calls)
         reply = await self.interaction({"name": "stream"})
         self.assertEqual(reply, {"type": 5, "data": {"flags": 64}})
         command = await self.message(control, "command")
         self.assertEqual(command["settings"], QUALITY)
+        self.assertFalse(command["save_settings"])
+        self.assertEqual(self.transport.calls[first_call:], [], "Wait for live video before sending any stream message")
         room_id = command["room_id"]
         publisher = await connect(self.ws_url + "/ingest/" + room_id, ssl=self.tls, proxy=None,
                                   additional_headers={"Authorization": f'Bearer {device["device_token"]}'})
@@ -332,6 +336,8 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.hub.rooms[room_id]["status"], "live")
         public = [body for method, _, body in self.transport.calls if method == "POST"]
         self.assertEqual(len(public), 1)
+        self.assertEqual(public[0]["flags"], 0)
+        self.assertNotIn("presenter-only-password", json.dumps(public))
         self.assertIn("https://watch.example.com/r/", public[0]["components"][0]["components"][0]["url"])
         await self.interaction({"name": "stopstream"}, owner="200")
         await asyncio.wait_for(self.bot.idle(), 5)
@@ -341,13 +347,8 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.bot.idle(), 5)
         self.assertNotIn(room_id, self.hub.rooms)
 
-    async def test_settings_required_and_discord_preference_share_hub_validation(self):
-        device, control = await self.relay(saved=False)
-        await self.interaction({"name": "stream"})
-        await asyncio.wait_for(self.bot.idle(), 5)
-        self.assertFalse(self.hub.rooms)
-        self.assertTrue(self.bot.sessions, "The local 409 must produce Discord's setup form")
-        self.hub.devices[device["device_id"]]["allow_discord"] = False
+    async def test_relay_can_disable_discord_start(self):
+        await self.relay(allow=False)
         await self.interaction({"name": "stream"})
         await asyncio.wait_for(self.bot.idle(), 5)
         self.assertFalse(self.hub.rooms)

@@ -40,7 +40,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(bot.close)
         return bot, transport.calls
 
-    async def test_saved_settings_start_authenticate_and_publish_only_after_ready(self):
+    async def test_stream_stays_quiet_then_posts_a_public_watch_link(self):
         polls = 0
         def handler(call):
             nonlocal polls
@@ -49,8 +49,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             if "/api/rooms/" in call["url"]:
                 polls += 1
                 return {"status": "starting"} if polls == 1 else {"status": "live", "watch_url": "https://watch.test/r/room-1#token=viewer-secret"}
-            if call["method"] == "POST" and "discord.com" in call["url"]:
-                self.assertEqual(polls, 2, "Never publish a viewing link before live video")
+            if "discord.com" in call["url"]:
+                self.assertEqual(polls, 2, "Stay quiet until the stream is live")
             return {}
         bot, calls = self.mock(handler)
         self.assertEqual(await bot.handle(interaction()), {"type": 5, "data": {"flags": 64}})
@@ -59,8 +59,10 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(start["body"], {"user_id": "42"})
         self.assertEqual(start["headers"]["Authorization"], "Bearer bot-secret")
         public = next(call for call in calls if "discord.com" in call["url"] and call["method"] == "POST")
-        self.assertNotIn("flags", public["body"])
-        self.assertEqual(public["body"]["components"][0]["components"][0]["url"], "https://watch.test/r/room-1#token=viewer-secret")
+        self.assertEqual(public["body"]["flags"], 0)
+        self.assertEqual(public["body"]["components"], [{"type": 1, "components": [{
+            "type": 2, "style": 5, "label": "Watch stream", "url": "https://watch.test/r/room-1#token=viewer-secret"
+        }]}])
         self.assertEqual(public["body"]["allowed_mentions"], {"parse": []})
         self.assertNotIn("Authorization", public["headers"], "Never send the service token to Discord")
         self.assertTrue(any(call["method"] == "PATCH" for call in calls[:calls.index(public)]))
@@ -103,49 +105,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(reply["url"].endswith("/messages/@original"))
             content = reply["body"]["content"]
             self.assertIn("**Server URL**\n```\nhttps://watch.test\n```\n", content)
-            self.assertIn("**Enrollment token**\n```\nfixture-token\n```\n", content)
+            self.assertIn("**Token**\n```\nfixture-token\n```\n", content)
+            self.assertIn("Enter the **Server URL**, **Token**, and **Name**, then select **Connect**.", content)
         self.assertIn("Run `/stream` after connecting.", replies[-1]["body"]["content"])
 
-    async def test_private_setup_owner_modal_save_and_single_use_start(self):
-        attempts = 0
-        def handler(call):
-            nonlocal attempts
-            if call["url"].endswith("/api/discord/stream"):
-                attempts += 1
-                if attempts == 1:
-                    return Response(409, {"error": "settings_required", "settings": {"host": "10.2.3.4", "width": 1920, "height": 1080, "fps": 60, "bitrate": 30000, "codec": "hevc"}})
-                return {"room_id": "room-1"}
-            if "/api/rooms/" in call["url"]:
-                return {"status": "live", "watch_url": "https://watch.test/r/room-1#token=x"}
-            return {}
-        bot, calls = self.mock(handler)
-        await bot.handle(interaction())
-        await bot.idle()
-        card = next(call["body"] for call in calls if call["body"].get("components"))
-        setup_id = card["components"][0]["components"][0]["custom_id"].split(":")[1]
-        def component(action, identifier, owner="42"):
-            return {**interaction("ignored", identifier, owner), "type": 3, "data": {"custom_id": f"{action}:{setup_id}"}}
-        unauthorized = await bot.handle(component("configure", "2", "77"))
-        self.assertIn("another account", unauthorized["data"]["content"])
-        modal = await bot.handle(component("configure", "3"))
-        self.assertEqual(modal["type"], 9)
-        self.assertEqual(modal["data"]["components"][0]["components"][0]["value"], "1920x1080")
-        fields = {"resolution": "3840×2160", "fps": "120", "bitrate": "60", "codec": "AV1"}
-        def submit(identifier, values):
-            return {**interaction("ignored", identifier), "type": 5, "data": {"custom_id": f"options:{setup_id}",
-                "components": [{"type": 1, "components": [{"custom_id": name, "value": value}]} for name, value in values.items()]}}
-        invalid = await bot.handle(submit("overflow", {**fields, "bitrate": "1e999999999"}))
-        self.assertEqual(invalid["type"], 4, "Numeric overflow must be a private validation error")
-        self.assertEqual((await bot.handle(submit("4", fields)))["type"], 7)
-        self.assertEqual((await bot.handle(component("save", "5")))["type"], 7)
-        await bot.handle(component("start", "6"))
-        await bot.idle()
-        starts = [call for call in calls if call["url"].endswith("/api/discord/stream")]
-        self.assertEqual(starts[1]["body"], {"user_id": "42", "settings": {"host": "10.2.3.4", "width": 3840,
-            "height": 2160, "fps": 120, "bitrate": 60000, "codec": "av1"}, "save_settings": True})
-        self.assertIn("expired", (await bot.handle(component("start", "7")))["data"]["content"])
-
-    async def test_link_stop_and_setup_expiry_use_verified_owner(self):
+    async def test_link_and_stop_use_verified_owner_and_old_controls_are_inactive(self):
         bot, calls = self.mock(lambda call: {})
         link = interaction("linkrelay")
         link["data"]["options"] = [{"name": "code", "value": "ABCDEF"}, {"name": "user_id", "value": "attacker"}]
@@ -155,7 +119,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(next(call["body"] for call in calls if call["url"].endswith("/api/discord/link")), {"user_id": "42", "code": "ABCDEF"})
         self.assertEqual(next(call["body"] for call in calls if call["url"].endswith("/api/discord/stop")), {"user_id": "42"})
         expired = {**interaction("ignored", "3"), "type": 3, "data": {"custom_id": "start:missing"}}
-        self.assertIn("expired", (await bot.handle(expired))["data"]["content"])
+        self.assertIn("Set stream settings in Gameroom.", (await bot.handle(expired))["data"]["content"])
 
     async def test_permission_failure_is_private_and_never_publishes(self):
         bot, calls = self.mock(lambda call: Response(409, {"error": "relay_offline", "message": "Your relay is offline."})
@@ -187,20 +151,6 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api_calls, [("/api/discord/stream", {"user_id": "42"}),
                                      ("/api/rooms/embedded-room?user_id=42", None)])
         self.assertTrue(any(call["method"] == "POST" for call in transport.calls), "A live room still produces its Discord followup")
-
-    async def test_embedded_settings_required_preserves_setup_flow(self):
-        async def local_api(path, body):
-            return Response(409, {"error": "settings_required", "settings": {"host": "10.2.3.4"}})
-
-        transport = MockTransport(lambda call: {})
-        bot = GameroomBot("", "", "123", transport, api_handler=local_api)
-        self.addAsyncCleanup(bot.close)
-        await bot.handle(interaction())
-        await bot.idle()
-        self.assertEqual(len(bot.sessions), 1)
-        self.assertEqual(next(iter(bot.sessions.values())).settings["host"], "10.2.3.4")
-        self.assertTrue(any(call["body"].get("components") for call in transport.calls))
-        self.assertFalse(any(call["method"] == "POST" for call in transport.calls), "Setup must remain private until a room becomes live")
 
     async def test_idle_and_close_clear_jobs_without_waiting_for_done_callbacks(self):
         bot, _ = self.mock(lambda call: {})

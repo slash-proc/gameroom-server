@@ -88,7 +88,7 @@ class ControlHub:
     @staticmethod
     def device_records(devices):
         return {key: {field: value for field, value in device.items() if field not in
-                      ("socket", "room_id", "origin", "transition")} for key, device in devices.items()}
+                      ("socket", "room_id", "origin", "transition", "settings_synced")} for key, device in devices.items()}
 
     def persist(self):
         self.store.save(devices=self.device_records(self.devices))
@@ -389,7 +389,7 @@ class ControlHub:
         if path == "/api/discord/enrollment-status":
             self.require_enrollment_guild(body.get("guild_id"))
             device = next((item for item in self.devices.values() if item.get("discord_user_id") == body.get("user_id")), None)
-            return {"connected": bool(device and device.get("socket") and device.get("settings"))}
+            return {"connected": bool(device and device.get("settings_synced"))}
         if path == "/api/discord/link":
             code, user_id = body.get("code", ""), body.get("user_id")
             if not isinstance(code, str) or not isinstance(user_id, str) or not user_id or len(user_id) > 32:
@@ -417,25 +417,9 @@ class ControlHub:
             return await self.stop(device)
         if path != "/api/discord/stream":
             raise ApiError(404, "not_found", "Unknown control endpoint")
-        preset = body.get("preset")
-        chosen = body.get("settings")
-        if preset is not None:
-            found = next((item for item in device.get("presets", []) if item["name"] == preset), None)
-            if not found:
-                raise ApiError(404, "preset_not_found", "This preset does not exist on your relay")
-            chosen = found["settings"]
-        if chosen is None:
-            chosen = device.get("saved_settings")
-        if chosen is None and device.get("presets"):
-            # /stream can start immediately with any available preset. Prefer
-            # the one currently selected in the GUI, otherwise the first saved.
-            presets = device["presets"]
-            selected = next((item for item in presets if item["settings"] == device.get("settings")), presets[0])
-            chosen = selected["settings"]
-        if chosen is None:
-            raise ApiError(409, "settings_required", "Choose stream settings before starting", settings=device.get("settings"))
-        save = body.get("save_settings") if "save_settings" in body else bool(device.get("saved_settings"))
-        await self.start(device, chosen, save is True)
+        if not device.get("settings_synced"):
+            raise ApiError(409, "relay_offline", "Connect your presenter in Gameroom")
+        await self.start(device, device["settings"], bool(device.get("saved_settings")))
         return self.room_state(self.room(device.get("room_id")), discord=True)
 
     async def viewer_password(self, device, password):
@@ -491,14 +475,7 @@ class ControlHub:
                     if kind == "hello":
                         if message.get("device_id", device["id"]) != device["id"]:
                             raise ApiError(403, "wrong_device", "This token belongs to another relay")
-                        device["settings"] = settings(message.get("settings"))
-                        if "stream_password" in message:
-                            await self.viewer_password(device, message["stream_password"])
-                        device["allow_discord"] = message.get("allow_discord", True) is True
-                        if message.get("saved") is True:
-                            device["saved_settings"] = device["settings"]
-                        else:
-                            device.pop("saved_settings", None)
+                        current_settings = settings(message.get("settings"))
                         presets = message.get("presets", [])
                         if not isinstance(presets, list) or len(presets) > 32:
                             raise ApiError(400, "invalid_presets", "Use up to 32 presets")
@@ -507,8 +484,17 @@ class ControlHub:
                             if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not 1 <= len(item["name"]) <= 80:
                                 raise ApiError(400, "invalid_presets", "Name every preset")
                             normalized.append({"name": item["name"], "settings": settings(item.get("settings"))})
+                        if "stream_password" in message:
+                            await self.viewer_password(device, message["stream_password"])
+                        device["settings"] = current_settings
+                        device["allow_discord"] = message.get("allow_discord", True) is True
+                        if message.get("saved") is True:
+                            device["saved_settings"] = current_settings
+                        else:
+                            device.pop("saved_settings", None)
                         device["presets"] = normalized
                         self.persist()
+                        device["settings_synced"] = True
                         current = self.rooms.get(device.get("room_id"))
                         await self.send(device, {"type": "state", "device_id": device["id"],
                                                  **(self.room_state(current) if current else {"status": "connected"})})
@@ -553,4 +539,5 @@ class ControlHub:
         finally:
             if device.get("socket") is connection:
                 device.pop("socket", None)
+                device.pop("settings_synced", None)
                 await self.stop(device, send_command=False)

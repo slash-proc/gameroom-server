@@ -1,6 +1,6 @@
 # Gameroom Discord bot
 
-A separately maintained Python 3.14 package bundled in the Gameroom server image. Set `DISCORD_ENABLED=true` on the server to enable it. `/stream` starts the caller’s linked relay and posts a read-only watch link when video arrives. The server chooses saved settings first, then a preset matching the client’s current settings, then the first saved preset. Otherwise the caller gets a private settings card. `/stopstream` ends the stream and revokes the link.
+A separately maintained Python 3.14 package bundled in the Gameroom server image. Set `DISCORD_ENABLED=true` on the server to enable it. `/stream` starts the caller’s linked presenter using its current settings and posts a one-click watch link when video arrives. `/stopstream` ends the stream and revokes the link.
 
 This integration uses Discord’s HTTP interactions endpoint. It verifies Ed25519 signatures against the exact request body and rejects stale requests. The server checks relay ownership and the client’s Allow Discord setting through the same control service in both deployment modes. The standalone bot service token has no role in viewer URLs.
 
@@ -82,16 +82,17 @@ docker compose --profile tools run --rm -e DISCORD_GUILD_ID=SECOND_SERVER_ID reg
 ## Local checks
 
 `/stream` starts an existing linked presenter. For first-time users, its private
-reply includes **Server URL**, a one-use **Enrollment token**, and the steps to
-enroll and connect. The Gameroom server allows automatic enrollment
-in the Discord servers listed in `DISCORD_GUILD_IDS`. It accepts a
-comma-separated list and falls back to the legacy `DISCORD_GUILD_ID`.
-The user enters the ten-minute, one-use token in Gameroom, enrolls, and connects.
+reply includes **Server URL** and a one-use **Token**. The Gameroom server allows
+automatic enrollment in the Discord servers listed in `DISCORD_GUILD_IDS`. It
+accepts a comma-separated list and falls back to the legacy `DISCORD_GUILD_ID`.
+The user enters **Server URL**, **Token**, and **Name** in Gameroom and selects
+**Connect** to redeem the token and open the relay connection.
 Running `/stream` again during enrollment replaces the pending token immediately.
 The server links that device to the Discord caller. The bot waits up to five
-minutes, then continues stream setup. The administrator does not need to be
-online. `/linkrelay` supports presenters enrolled manually through the admin
-page. The bot posts the watch link in the channel where `/stream` was requested.
+minutes for the presenter to connect, then starts the stream. `/linkrelay`
+supports presenters enrolled manually through the admin page. The bot posts
+the watch link in the channel where `/stream` was requested once video is live.
+The regular player URL requires the stream password.
 
 Run the package checks with the existing Compose tooling service:
 
@@ -99,11 +100,11 @@ Run the package checks with the existing Compose tooling service:
 docker compose --profile tools run --build --rm check
 ```
 
-The checks cover the signed HTTP boundary, ownership, replay handling, saved settings and presets, setup controls, private failures, API authentication, and posting a public watch link only after video becomes live. They use mocked HTTP clients and generated test signing keys; they never contact Discord.
+The checks cover the signed HTTP boundary, ownership, replay handling, private failures, API authentication, and posting a public watch link only after video becomes live. They use mocked HTTP clients and generated test signing keys.
 
 The Docker build context is this directory alone. Building or checking the bot does not require the client/server source trees, a running server, or Discord credentials. Standalone runtime communicates with the server through HTTPS; embedded runtime uses the injected control-service callback.
 
-The twelve local checks use Python's standard `unittest` runner. Runtime dependencies are pinned in `requirements.txt`: aiohttp 3.14.5 and cryptography 51.0.1. The image build also compiles the Python modules as a syntax check. Checks include embedded control dispatch, settings-required responses, identity-only configuration, the shared HTTP handler's request-size guard, and cleanup when background jobs have already completed.
+The local checks use Python's standard `unittest` runner. Runtime dependencies are pinned in `requirements.txt`: aiohttp 3.14.5 and cryptography 51.0.1. The image build also compiles the Python modules as a syntax check.
 
 ## Standalone compatibility mode
 
@@ -177,11 +178,11 @@ Requests use `Authorization: Bearer BOT_CONTROL_TOKEN`:
 | Endpoint | Body / query | Result |
 | --- | --- | --- |
 | `POST /api/discord/link` | `{user_id, code}` | Links the caller to the code’s relay |
-| `POST /api/discord/stream` | `{user_id, preset?, settings?, save_settings?}` | `202 {room_id,status}` or `409 {error:"settings_required",settings}` |
+| `POST /api/discord/stream` | `{user_id, guild_id?}` | `202 {room_id,status}` for a connected presenter |
 | `GET /api/rooms/<room_id>` | `?user_id=...` | `{status,watch_url}` when live |
 | `POST /api/discord/stop` | `{user_id}` | Stops the caller’s relay |
 
-Settings use integer pixels, frames per second, integer kbps (`60000` = 60 Mbps), and `av1`, `hevc`, or `h264`. The source host is preserved from the server’s proposed settings. Failures use `{error,message}`. The bot waits up to 60 seconds for the first video frame before privately reporting a timeout.
+The server uses the connected presenter's current capture settings. Failures use `{error,message}`. The bot waits up to 60 seconds for video before privately reporting a timeout.
 
 Live setup requires the configured Discord application, server installation,
 and a publicly reachable interaction endpoint. Local checks do not replace testing

@@ -129,7 +129,7 @@ The separate Discord bot authenticates with `BOT_CONTROL_TOKEN`:
 | Request | JSON body / query |
 | --- | --- |
 | `POST /api/discord/link` | `{user_id,code}` |
-| `POST /api/discord/stream` | `{user_id,preset?,settings?,save_settings?}` |
+| `POST /api/discord/stream` | `{user_id,guild_id?}` |
 | `GET /api/rooms/<room>` | `?user_id=<caller>` |
 | `POST /api/discord/stop` | `{user_id}` |
 
@@ -140,10 +140,8 @@ not use the external bot bearer token internally; external bot deployments
 continue to use the HTTP API above. When configured with a Discord bot token,
 the embedded module checks guild command definitions on startup and updates
 the configured guilds that differ from the running version.
-Start returns HTTP 202 with `{room_id,status}`. Without explicit options it
-chooses saved settings, then a preset matching current settings, then the first
-preset. If none exist it returns HTTP 409 with
-`{error:"settings_required",message,settings}`. Room polling returns
+Start uses the settings from the connected presenter's latest `hello` or local
+stream action and returns HTTP 202 with `{room_id,status}`. Room polling returns
 `{room_id,status,watch_url?,error?}`. Other failures use `{error,message}`.
 
 ## Media records

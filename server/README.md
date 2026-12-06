@@ -62,16 +62,12 @@ uses `Authorization: Bearer <BOT_CONTROL_TOKEN>` for these endpoints:
 | Endpoint | JSON request / behavior |
 | --- | --- |
 | `POST /api/discord/link` | `{user_id,code}` binds the caller to the relay |
-| `POST /api/discord/stream` | `{user_id,preset?,settings?,save_settings?}` starts only the caller's relay |
+| `POST /api/discord/stream` | `{user_id,guild_id?}` starts only the caller's relay |
 | `GET /api/rooms/<room>?user_id=<caller>` | Returns stream state and the link when live |
 | `POST /api/discord/stop` | `{user_id}` stops only the caller's relay |
 
-Without explicit settings, `/stream` uses previously saved settings, then a
-preset matching the GUI's current settings, then the first preset in the saved
-list. An explicit named preset overrides these defaults. If neither saved
-settings nor a preset exists, it returns HTTP 409 with
-`{error:"settings_required",settings}` so the bot can show its setup UI. The relay
-must be connected and have Discord control enabled.
+`/stream` uses the settings last sent by the connected presenter. The presenter
+must have Discord control enabled.
 
 Viewing links have the form `/r/<room>#token=<secret>`. The secret remains in the
 browser fragment; WebSocket authentication offers the protocols `gameroom`
