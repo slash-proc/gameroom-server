@@ -117,7 +117,8 @@ class ControlHub:
         self.store.save(enrollments=enrollments)
         self.enrollments = enrollments
 
-    def issue_enrollment(self, name, expires_in=86400, *, discord_user_id=None, discord_guild_id=None):
+    def issue_enrollment(self, name, expires_in=86400, *, discord_user_id=None, discord_guild_id=None,
+                         reconnect_device_id=None):
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
             raise ApiError(400, "invalid_name", "Name this presenter (up to 80 characters)")
         if type(expires_in) is not int or not 300 <= expires_in <= 604800:
@@ -135,6 +136,8 @@ class ControlHub:
                 if invitation.get("discord_user_id") == discord_user_id and not invitation.get("used_at"):
                     invitation["revoked_at"] = now
             record.update(discord_user_id=discord_user_id, discord_guild_id=discord_guild_id)
+            if reconnect_device_id is not None:
+                record["reconnect_device_id"] = reconnect_device_id
         enrollments[identifier] = record
         self.store.save(enrollments=enrollments)
         self.enrollments = enrollments
@@ -190,17 +193,19 @@ class ControlHub:
                     await device["socket"].close(1008, "Presenter access revoked")
         self.codes = {key: value for key, value in self.codes.items() if value["device_id"] != device_id}
 
-    def discord_enrollment(self, user_id, guild_id):
+    def discord_enrollment(self, user_id, guild_id, reconnect_device_id=None):
         self.require_enrollment_guild(guild_id)
         if not self.public_url:
             raise ApiError(503, "public_url_required", "Set PUBLIC_URL before enabling Discord presenter enrollment")
         if not isinstance(user_id, str) or not user_id.isascii() or not user_id.isdigit() or len(user_id) > 32:
             raise ApiError(400, "invalid_user", "Expected a Discord user ID")
         invitation = self.issue_enrollment(f"Discord {user_id}", 600,
-                                           discord_user_id=user_id, discord_guild_id=guild_id)
+                                           discord_user_id=user_id, discord_guild_id=guild_id,
+                                           reconnect_device_id=reconnect_device_id)
         return {"status": "enrollment_required", "enrollment_id": invitation["id"],
                 "enrollment_token": invitation["enrollment_token"],
-                "expires_at": invitation["expires_at"], "server_url": self.public_url}
+                "expires_at": invitation["expires_at"], "server_url": self.public_url,
+                "can_reconnect": reconnect_device_id is not None}
 
     def require_enrollment_guild(self, guild_id):
         if not self.discord_guild_ids:
@@ -398,13 +403,15 @@ class ControlHub:
             if (not invitation or invitation.get("discord_user_id") != user_id
                     or invitation.get("discord_guild_id") != guild_id or invitation.get("revoked_at")):
                 raise ApiError(404, "enrollment_not_found", "Enrollment not found")
-            device = self.devices.get(invitation.get("device_id"))
+            device = self.devices.get(invitation.get("device_id") or invitation.get("reconnect_device_id"))
             if not device or device.get("discord_user_id") != user_id or not device.get("settings_synced"):
                 return {"connected": False}
             room = self.rooms.get(device.get("room_id"))
             if room and room["status"] == "live":
                 if not device.get("allow_discord", True):
                     raise ApiError(403, "discord_disabled", "Discord control is disabled in this relay")
+                if not invitation.get("used_at"):
+                    self.revoke_enrollment(identifier)
                 return {"connected": True, **self.room_state(room, discord=True)}
             return {"connected": True}
         if path == "/api/discord/link":
@@ -435,7 +442,15 @@ class ControlHub:
         if path != "/api/discord/stream":
             raise ApiError(404, "not_found", "Unknown control endpoint")
         if not device.get("settings_synced"):
-            raise ApiError(409, "relay_offline", "Connect your presenter in Gameroom")
+            guild_id = body.get("guild_id")
+            if isinstance(guild_id, str) and guild_id in self.discord_guild_ids and self.public_url:
+                return self.discord_enrollment(body["user_id"], guild_id, reconnect_device_id=device["id"])
+            raise ApiError(409, "relay_offline", "Connect your saved presenter in Gameroom")
+        pending = next((record for record in self.enrollments.values()
+                        if record.get("discord_user_id") == body["user_id"]
+                        and not record.get("used_at") and not record.get("revoked_at")), None)
+        if pending:
+            self.revoke_enrollment(pending["id"])
         await self.start(device, device["settings"], bool(device.get("saved_settings")))
         return self.room_state(self.room(device.get("room_id")), discord=True)
 

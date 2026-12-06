@@ -84,17 +84,19 @@ require `X-Gameroom-Admin: 1`; cross-origin requests are rejected.
 The admin token is only for the server owner. Bot service and viewing tokens do
 not authorize admin operations. Admin credentials never enter the presenter.
 
-`POST /api/discord/stream` accepts the verified interaction's `guild_id`. If the
-caller has no linked presenter, enrollment requires a guild listed in
+`POST /api/discord/stream` accepts the verified interaction's `guild_id`. A caller
+without a ready presenter can enroll from a guild listed in
 `DISCORD_GUILD_IDS` and a configured `PUBLIC_URL`. The server falls back to
 `DISCORD_GUILD_ID` for single-guild setups. The response is
-`{status:"enrollment_required",enrollment_id,enrollment_token,expires_at,server_url}`. The
+`{status:"enrollment_required",enrollment_id,enrollment_token,expires_at,server_url,can_reconnect}`. The
 invitation is valid for ten minutes and is bound to the Discord caller; consuming
 it links the new device automatically. It requires no admin approval. The bot
 delivers it by editing an ephemeral response, never a public channel message.
 `POST /api/discord/enrollment-status` with `{user_id,guild_id,enrollment_id}`
 returns `{connected}` and adds `{room_id,status,watch_url}` when that
-invitation's presenter is live. The bot waits up to ten minutes while the
+invitation's presenter is live. When `can_reconnect` is true, the invitation
+also follows the existing linked presenter, and its unused token is revoked
+when that presenter goes live. The bot waits up to ten minutes while the
 presenter connects and starts the stream in Gameroom. Once video is live, the
 bot replaces the private setup reply and posts a public watch link in the
 originating channel. These endpoints use the trusted bot service boundary.

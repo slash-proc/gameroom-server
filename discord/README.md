@@ -82,8 +82,10 @@ docker compose --profile tools run --rm -e DISCORD_GUILD_ID=SECOND_SERVER_ID reg
 
 ## Local checks
 
-`/stream` starts an existing linked presenter. For first-time users, its private
-reply includes **Server URL** and a one-use **Token**. The Gameroom server allows
+`/stream` starts a connected linked presenter. If no linked presenter is ready,
+its private reply includes **Server URL** and a one-use **Token** in authorized
+servers. Select **Connect** to reuse a saved profile, or use the new token to
+enroll a presenter again. The Gameroom server allows
 automatic enrollment in the Discord servers listed in `DISCORD_GUILD_IDS`. It
 accepts a comma-separated list and falls back to the legacy `DISCORD_GUILD_ID`.
 The user enters **Server URL**, **Token**, and **Name** in Gameroom and selects

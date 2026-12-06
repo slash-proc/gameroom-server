@@ -114,9 +114,13 @@ class GameroomBot:
                 parsed = urlsplit(address if isinstance(address, str) else "")
                 if parsed.scheme != "https" or not parsed.hostname:
                     raise RuntimeError("Presenter server URL is unavailable.")
+                enrollment_action = "Enter"
+                if response.get("can_reconnect"):
+                    enrollment_action = "Select **Connect** to use your saved profile. To enroll again, enter"
                 instructions = (
-                    "In **Gameroom**, open **Stream → Relay**. Enter the **Server URL**, **Token**, and **Name**, "
-                    "then select **Connect**. Set a stream password if prompted, then select **Start stream**.\n\n"
+                    f"In **Gameroom**, open **Stream → Relay**. {enrollment_action} the **Server URL**, **Token**, "
+                    "and **Name**, then select **Connect**. "
+                    "Set a stream password if prompted, then select **Start stream**.\n\n"
                     f'**Server URL**\n```\n{address}\n```\n'
                     f'**Token**\n```\n{response["enrollment_token"]}\n```\n'
                     f'The one-use token expires <t:{response["expires_at"]}:R>.'
