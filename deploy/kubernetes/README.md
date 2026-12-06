@@ -80,7 +80,7 @@ Other variables, including `DISCORD_BOT_TOKEN`, are omitted.
 Stream passwords are set by relay owners in the presenter. They are not server
 environment settings and are not part of this Secret.
 Set `DISCORD_GUILD_ID` in the Discord Secret to allow members of that server
-to enroll presenters through `/startstream` without administrator approval.
+to enroll presenters through `/stream` without administrator approval.
 The converter includes it when present. `PUBLIC_URL` must be the server's public
 HTTPS origin. Re-register Discord commands after deploying this version.
 

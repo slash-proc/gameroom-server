@@ -51,15 +51,15 @@ for existing deployments and development.
 
 ## Local checks
 
-`/startstream` starts an existing linked presenter, or offers a private enrollment
+`/stream` starts an existing linked presenter, or offers a private enrollment
 token when the caller has none. Automatic enrollment is restricted to the
 server's configured `DISCORD_GUILD_ID`; DMs and other guilds cannot request it.
 The user enters the ten-minute, one-use token in Gameroom, enrolls, and connects.
 The server links that device to the Discord caller. The bot waits up to five
 minutes, then continues stream setup. The administrator does not need to be
-online. `/stream` remains an alias, and `/linkrelay` supports presenters enrolled
-manually through the admin page. Re-run explicit command registration to add
-`/startstream` after deployment.
+online. `/linkrelay` supports presenters enrolled manually through the admin
+page. Re-run explicit command registration after deployment to update Discord's
+command list.
 
 Run the package checks with the existing Compose tooling service:
 

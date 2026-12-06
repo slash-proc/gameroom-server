@@ -17,16 +17,15 @@ one hour and use Secure, HttpOnly cookies. Serve the admin page over HTTPS.
 
 For unattended Discord enrollment, set `DISCORD_ENABLED=true`, the application
 ID/public key, `DISCORD_GUILD_ID`, and `PUBLIC_URL`. Any member invoking
-`/startstream` in that Discord server can receive a private, one-use invitation
+`/stream` in that Discord server can receive a private, one-use invitation
 valid for ten minutes. Redeeming it also links the presenter to that Discord
 account. The command waits up to five minutes for the presenter to connect,
 then continues with saved settings/a preset or the existing settings form.
 No administrator approval is required. Other servers and DMs cannot issue
-invitations. `/stream` remains an alias. Existing manually enrolled presenters
-can still use `/linkrelay`.
+invitations. Existing manually enrolled presenters can use `/linkrelay`.
 
 After deploying this version, run the existing explicit command registration
-step to add `/startstream` to Discord. Startup does not change registered commands.
+step to update Discord's command list. Startup does not change registered commands.
 
 Each stream owner sets **Stream password** in the presenter. Ordinary viewing
 links require that password. The server stores a salted scrypt hash, and a

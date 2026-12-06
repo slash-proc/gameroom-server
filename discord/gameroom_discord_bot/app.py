@@ -158,9 +158,9 @@ class GameroomBot:
                             await self.start(interaction, owner, options)
                             return
                         await self.pause(1)
-                await self.discord(interaction, {"content": "Presenter not connected. Connect it, then run `/startstream`."})
+                await self.discord(interaction, {"content": "Presenter not connected. Connect it, then run `/stream`."})
             except TimeoutError:
-                await self.discord(interaction, {"content": "Presenter not connected. Connect it, then run `/startstream`."})
+                await self.discord(interaction, {"content": "Presenter not connected. Connect it, then run `/stream`."})
             finally:
                 self.enrolling.discard(owner)
             return
@@ -211,7 +211,7 @@ class GameroomBot:
         if interaction.get("type") == 2:
             def value(name):
                 return next((option.get("value") for option in data.get("options", []) if option.get("name") == name), None)
-            if data.get("name") in ("stream", "startstream"):
+            if data.get("name") == "stream":
                 preset = value("preset")
                 if preset is not None and (not isinstance(preset, str) or len(preset) > 100):
                     return ephemeral("Choose a preset name from your Gameroom client.")
@@ -222,7 +222,7 @@ class GameroomBot:
                     return ephemeral("Enter the one-time link code from your Gameroom client.")
                 async def link():
                     await self.api("/api/discord/link", {"user_id": owner, "code": code})
-                    await self.discord(interaction, {"content": "Presenter linked. Use `/startstream` to start."})
+                    await self.discord(interaction, {"content": "Presenter linked. Use `/stream` to start."})
                 self.background(interaction, link)
             elif data.get("name") == "stopstream":
                 async def stop():

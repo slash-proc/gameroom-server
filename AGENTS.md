@@ -29,6 +29,9 @@ friends group. Keep playback in the web player. Discord Activities were removed
 because their member limits and developer verification requirements do not fit
 this use case; do not reintroduce them without an explicit change in requirements.
 
+Use `/stream` as the single Discord command for enrollment and stream startup.
+Do not add alternate slash-command names for the same action.
+
 Keep UI copy minimal and factual. Controls have names, facts have labeled values,
 and status/error messages are short. Do not add taglines, explanatory captions,
 filler panels, interpuncts, or em dashes to the interface.

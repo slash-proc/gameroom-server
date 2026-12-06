@@ -165,10 +165,10 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.bot.idle(), 5)
         self.assertFalse(self.hub.rooms)
 
-    async def test_startstream_enrolls_guild_member_and_continues_without_admin(self):
+    async def test_stream_enrolls_guild_member_and_continues_without_admin(self):
         self.hub.discord_guild_id = "987654321"
         self.bot.pause = lambda _: asyncio.sleep(0.01)
-        reply = await self.interaction({"name": "startstream"}, guild_id="987654321")
+        reply = await self.interaction({"name": "stream"}, guild_id="987654321")
         self.assertEqual(reply, {"type": 5, "data": {"flags": 64}})
         async with asyncio.timeout(5):
             while not any("Enrollment token:" in call[2].get("content", "") for call in self.transport.calls):
@@ -202,7 +202,7 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(token, json.dumps(public))
         count = len(self.hub.enrollments)
         for owner, guild in (("200", "111111111"), ("300", None)):
-            await self.interaction({"name": "startstream"}, owner=owner, guild_id=guild)
+            await self.interaction({"name": "stream"}, owner=owner, guild_id=guild)
             await asyncio.wait_for(self.bot.idle(), 5)
         self.assertEqual(len(self.hub.enrollments), count, "Other Discord servers and DMs must not issue invitations")
 
