@@ -2,8 +2,6 @@
 import asyncio
 from dataclasses import dataclass
 import logging
-import os
-import re
 
 import aiohttp
 from aiohttp import web
@@ -23,15 +21,13 @@ class DiscordIntegration:
 def attach_discord(app: web.Application, hub):
     # Imports and configuration checks run only when the feature is enabled.
     from gameroom_discord_bot.app import GameroomBot
-    from gameroom_discord_bot.config import EmbeddedConfig
+    from gameroom_discord_bot.config import EmbeddedConfig, bot_token_from_env
     from gameroom_discord_bot.http import interaction_handler
     from gameroom_discord_bot.registration import sync_guild_commands
     from gameroom_discord_bot.transport import HttpTransport, Response
 
     config = EmbeddedConfig.from_env()
-    bot_token = os.environ.get("DISCORD_BOT_TOKEN", "")
-    if bot_token and not re.fullmatch(r"[!-~]+", bot_token):
-        raise ValueError("DISCORD_BOT_TOKEN must contain only printable ASCII without spaces")
+    bot_token = bot_token_from_env()
     integration = DiscordIntegration()
 
     async def local_api(path, body=None):
@@ -45,7 +41,8 @@ def attach_discord(app: web.Application, hub):
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
             integration.session = session
             transport = HttpTransport(session)
-            integration.bot = GameroomBot("", "", config.application_id, transport, api_handler=local_api)
+            integration.bot = GameroomBot("", "", config.application_id, transport,
+                                          api_handler=local_api, bot_token=bot_token)
             sync = None
             missing = []
             if not bot_token:

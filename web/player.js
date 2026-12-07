@@ -160,17 +160,17 @@ function stop() {
   idle();
 }
 
-async function configureVideo(record, current) {
+async function configureVideo(record, current, hardwareAcceleration, decoderError) {
   if (record.revision === revision) return;
   if (record.format === 1 && !record.config.length) throw new Error('Video configuration unavailable');
-  const config = { codec: record.codec, optimizeForLatency: true, hardwareAcceleration: 'no-preference',
+  const config = { codec: record.codec, optimizeForLatency: true, hardwareAcceleration,
                    codedWidth: source.width, codedHeight: source.height };
   if (record.config.length) config.description = record.config.slice();
   const supported = await VideoDecoder.isConfigSupported(config);
   if (current !== generation) return;
-  if (!supported.supported) throw new Error(`${source.codec.toUpperCase()} decoding unavailable`);
+  if (!supported.supported) throw new Error('Decoding unavailable');
   if (video && video.state !== 'closed') video.close();
-  video = new VideoDecoder({
+  const decoder = new VideoDecoder({
     output(frame) {
       if (current !== generation || !keepRenderedFrame(frame.timestamp)) {
         frame.close();
@@ -218,12 +218,10 @@ async function configureVideo(record, current) {
       timers.set(timer, frame);
     },
     error(error) {
-      if (current !== generation) return;
-      const codec = source?.codec?.toUpperCase() || 'Video';
-      stop();
-      showError(new Error(`${codec} decoder: ${error.message}`));
+      if (video === decoder) decoderError(error);
     },
   });
+  video = decoder;
   video.configure(config);
   revision = record.revision;
 }
@@ -279,7 +277,7 @@ function configureAudio(current, recover) {
   audio.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
 }
 
-async function watch(retrying = false) {
+async function watch({ retrying = false, hardwareAcceleration = 'no-preference' } = {}) {
   if (opening || socket) return;
   clearTimeout(reconnectTimer);
   opening = true;
@@ -321,16 +319,27 @@ async function watch(retrying = false) {
       idle('Waiting for video');
       $('playback-status').textContent = 'Connected';
     };
-    // Rejoining requests a fresh keyframe through the existing read-only
-    // viewer path. Give each Watch action one retry if decode falls behind.
-    const recover = () => {
+    // Rejoining requests a fresh keyframe. Give each Watch action one retry.
+    const recover = (message = 'Device cannot keep up with this stream', acceleration = hardwareAcceleration) => {
       if (current !== generation) return;
       stop();
       if (retrying) {
-        showError(new Error('Device cannot keep up with this stream'));
+        checkViewerAccess();
+        showError(new Error(message));
       } else {
         $('playback-status').textContent = 'Reconnecting';
-        reconnectTimer = setTimeout(() => watch(true), 250);
+        reconnectTimer = setTimeout(() => watch({ retrying: true, hardwareAcceleration: acceleration }), 250);
+      }
+    };
+    const decoderError = error => {
+      if (current !== generation) return;
+      const codec = source?.codec?.toUpperCase() || 'Video';
+      const message = `${codec} decoder: ${error.message}`;
+      if (source?.codec === 'av1' && !retrying) {
+        recover(message, 'prefer-software');
+      } else {
+        stop();
+        showError(new Error(message));
       }
     };
     let pending = Promise.resolve(), queuedPackets = 0, queuedBytes = 0;
@@ -364,11 +373,16 @@ async function watch(retrying = false) {
         }
         const record = core.process(event.data);
         if (record.kind === 1) {
-          await configureVideo(record, current);
-          if (current !== generation) return;
-          if (video.decodeQueueSize >= MAX_VIDEO_DECODE_QUEUE) return recover();
-          video.decode(new EncodedVideoChunk({ type: record.key ? 'key' : 'delta', timestamp: record.timestamp,
-                                              duration: record.duration, data: record.data }));
+          try {
+            await configureVideo(record, current, hardwareAcceleration, decoderError);
+            if (current !== generation) return;
+            if (video.decodeQueueSize >= MAX_VIDEO_DECODE_QUEUE) return recover();
+            video.decode(new EncodedVideoChunk({ type: record.key ? 'key' : 'delta', timestamp: record.timestamp,
+                                                duration: record.duration, data: record.data }));
+          } catch (error) {
+            decoderError(error);
+            return;
+          }
         } else if (audio) {
           if (audio.decodeQueueSize >= MAX_AUDIO_DECODE_QUEUE) return recover();
           audio.decode(new EncodedAudioChunk({ type: 'key', timestamp: record.timestamp,
@@ -381,9 +395,10 @@ async function watch(retrying = false) {
     socket.onerror = () => { if (current === generation) showError(new Error('Stream connection failed')); };
     socket.onclose = event => {
       if (current !== generation) return;
+      if (event.code === 1013) return recover('Connection stalled');
+      if (event.code === 1006) return recover('Stream connection lost');
       stop();
       checkViewerAccess();
-      if (event.code === 1013) showError(new Error('Connection stalled'));
     };
   } catch (error) { if (current === generation) { stop(); showError(error); } }
 }

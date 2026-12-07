@@ -8,6 +8,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .app import GameroomBot
+from .config import bot_token_from_env
 from .transport import HttpTransport
 
 MAX_INTERACTION_BYTES = 64 * 1024
@@ -70,7 +71,8 @@ def create_app(public_key, bot=None, *, config=None):
         async def runtime(application):
             connector = aiohttp.TCPConnector(ssl=config.tls())
             async with aiohttp.ClientSession(connector=connector, timeout=aiohttp.ClientTimeout(total=15)) as session:
-                state["bot"] = GameroomBot(config.server_url, config.control_token, config.application_id, HttpTransport(session))
+                state["bot"] = GameroomBot(config.server_url, config.control_token, config.application_id,
+                                          HttpTransport(session), bot_token=bot_token_from_env())
                 yield
                 await state["bot"].close()
         app.cleanup_ctx.append(runtime)

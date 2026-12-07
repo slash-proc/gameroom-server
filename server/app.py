@@ -47,6 +47,7 @@ class ViewerFeed:
     def fail(self, reason):
         if self.closed:
             return
+        LOG.info("Viewer disconnected. %s", reason)
         self.closed = True
         self.broadcast.remove_viewer(self.connection, self)
         while not self.queue.empty():

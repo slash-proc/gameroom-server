@@ -189,6 +189,13 @@ async def main():
                     assert (await snapshot(page))['openFrames'] == 0
                 await pages[0].locator('#watch').click()
                 await pages[0].wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
+                # A stalled connection gets the same bounded recovery as a
+                # decoder backlog. The retry requests a fresh keyframe.
+                await pages[0].evaluate('window.__stalledSocket = window.__fpsSocket; window.__stalledSocket.onclose({code: 1013})')
+                await pages[0].wait_for_function("""
+                    window.__fpsSocket !== window.__stalledSocket &&
+                    document.getElementById('screen').classList.contains('playing')
+                """, timeout=10000)
                 await pages[0].evaluate('window.__fpsSocket.onclose({code: 1013})')
                 assert await pages[0].locator('#error').text_content() == 'Connection stalled'
                 assert not errors, errors

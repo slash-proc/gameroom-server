@@ -61,7 +61,7 @@ async def publish(uri, certificate, frames, token):
                 sequence += 1
 
 
-async def exercise(browser_name, url, directory):
+async def exercise(browser_name, url, directory, *, test_fallback=False):
     errors = []
     async with async_playwright() as playwright:
         launch = dict(headless=True)
@@ -81,6 +81,21 @@ async def exercise(browser_name, url, directory):
               }
             });
         ''')
+        if test_fallback:
+            await context.add_init_script('''
+                const NativeVideoDecoder = window.VideoDecoder;
+                window.__av1Modes = [];
+                window.VideoDecoder = class extends NativeVideoDecoder {
+                  constructor(options) {
+                    super(options);
+                    window.__av1FailDecoder = () => options.error(new DOMException('Simulated decode failure', 'EncodingError'));
+                  }
+                  configure(config) {
+                    window.__av1Modes.push(config.hardwareAcceleration);
+                    super.configure(config);
+                  }
+                };
+            ''')
         page = await context.new_page()
         if os.environ.get('PLAYER_JS_OVERRIDE'):
             script = Path(os.environ['PLAYER_JS_OVERRIDE']).read_text()
@@ -121,6 +136,20 @@ async def exercise(browser_name, url, directory):
             raise AssertionError(await page.locator('#error').inner_text())
         if errors:
             raise AssertionError(errors)
+        if test_fallback:
+            assert await page.evaluate('window.__av1Modes') == ['no-preference']
+            await page.evaluate('window.__av1FailDecoder()')
+            await page.wait_for_function("""
+                window.__av1Modes.length === 2 &&
+                document.getElementById('screen').classList.contains('playing')
+            """, timeout=10000)
+            assert await page.evaluate('window.__av1Modes') == ['no-preference', 'prefer-software']
+            assert len(sockets) == 2, sockets
+            before = await page.evaluate("document.getElementById('video').toDataURL()")
+            await page.wait_for_timeout(350)
+            after = await page.evaluate("document.getElementById('video').toDataURL()")
+            assert before != after, 'Video stopped advancing after the AV1 fallback'
+            assert await page.locator('#error').is_hidden(), await page.locator('#error').text_content()
         await page.wait_for_function("document.getElementById('source-status').textContent.includes('Viewers')")
         result = {
             'browser': browser_name, 'capabilities': capabilities,
@@ -129,6 +158,14 @@ async def exercise(browser_name, url, directory):
             'source': await page.locator('#source-status').inner_text(), 'page_errors': errors,
         }
         await page.screenshot(path=str(directory / f'{browser_name}-av1.png'), full_page=True)
+        if test_fallback:
+            await page.evaluate('window.__av1FailDecoder()')
+            await page.locator('#error').wait_for(state='visible')
+            assert await page.locator('#error').text_content() == 'AV1 decoder: Simulated decode failure'
+            await page.wait_for_timeout(350)
+            assert len(sockets) == 2, 'The software decoder failure must not trigger another retry'
+            assert not errors, errors
+            result['av1_software_fallback'] = True
         (directory / f'{browser_name}-result.json').write_text(json.dumps(result, indent=2) + '\n')
         print(json.dumps(result, indent=2), flush=True)
         await browser.close()
@@ -158,7 +195,7 @@ async def main():
                 if publisher.done():
                     publisher.result()
                 await asyncio.sleep(0.01)
-            await exercise(args.browser, room['watch_url'], directory)
+            await exercise(args.browser, room['watch_url'], directory, test_fallback=True)
         finally:
             publisher.cancel()
             with contextlib.suppress(asyncio.CancelledError):

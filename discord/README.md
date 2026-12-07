@@ -98,6 +98,11 @@ where `/stream` was requested. `/linkrelay` supports presenters enrolled
 manually through the admin page.
 The regular player URL requires the stream password.
 
+When a stream ends, the bot deletes its watch message. Configure
+`DISCORD_BOT_TOKEN` and give the bot permission to post in the channel so it
+can delete its message after the interaction expires. Without channel access
+the bot can use the interaction webhook during Discord's 15-minute window.
+
 Run the package checks with the existing Compose tooling service:
 
 ```sh

@@ -166,9 +166,16 @@ class RecordingDiscord:
 
     async def request(self, method, url, *, headers=None, body=None):
         from gameroom_discord_bot.transport import Response
-        if not url.startswith("https://discord.com/api/v10/webhooks/"):
+        if url.startswith("https://discord.com/api/v10/channels/"):
+            if headers.get("Authorization") != "Bot fixture-discord-token":
+                raise AssertionError("Channel messages require the Discord bot token")
+        elif not url.startswith("https://discord.com/api/v10/webhooks/"):
             raise AssertionError("Embedded control unexpectedly used an HTTP API request")
         self.calls.append((method, url, body))
+        if method == "POST":
+            return Response(200, {"id": "777"})
+        if method == "DELETE":
+            return Response(204, {})
         return Response(200, {})
 
 
@@ -215,12 +222,14 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.environment.stop()
         self.directory.cleanup()
 
-    async def interaction(self, data, owner="100", interaction_type=2, guild_id=None):
+    async def interaction(self, data, owner="100", interaction_type=2, guild_id=None, channel_id=None):
         self.sequence += 1
         payload = {"type": interaction_type, "id": str(self.sequence), "token": f"test-interaction-{self.sequence}",
                    "application_id": "123456789", "member": {"user": {"id": owner}}, "data": data}
         if guild_id is not None:
             payload["guild_id"] = guild_id
+        if channel_id is not None:
+            payload["channel_id"] = channel_id
         body = json.dumps(payload).encode()
         timestamp = str(int(time.time()))
         headers = {"Content-Type": "application/json", "X-Signature-Timestamp": timestamp,
@@ -410,6 +419,10 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         async with self.http.post(self.url + "/api/devices", json={"enrollment_token": token}) as response:
             self.assertEqual(response.status, 401)
         self.assertEqual(self.hub.devices[device["device_id"]]["discord_user_id"], "100")
+        await control.send('{"type":"action","action":"stop"}')
+        self.assertEqual((await self.message(control, "command"))["action"], "stop")
+        await asyncio.wait_for(asyncio.gather(*self.bot.announcements), 5)
+        self.assertIn(("DELETE", webhook + "/messages/777", None), self.transport.calls)
 
     async def test_shared_listener_signatures_and_cleanup(self):
         self.assertIsNotNone(self.bot)
@@ -425,8 +438,9 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_signed_commands_use_local_rooms_and_preserve_ownership(self):
         device, control = await self.relay()
+        self.bot.bot_token = "fixture-discord-token"
         first_call = len(self.transport.calls)
-        reply = await self.interaction({"name": "stream"})
+        reply = await self.interaction({"name": "stream"}, guild_id="987654321", channel_id="888")
         self.assertEqual(reply, {"type": 5, "data": {"flags": 64}})
         command = await self.message(control, "command")
         self.assertEqual(command["settings"], QUALITY)
@@ -440,18 +454,24 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         await publisher.send(packet(1, self.video[0], 0, 33333, key=True))
         await asyncio.wait_for(self.bot.idle(), 5)
         self.assertEqual(self.hub.rooms[room_id]["status"], "live")
-        public = [body for method, _, body in self.transport.calls if method == "POST"]
+        public = [(url, body) for method, url, body in self.transport.calls if method == "POST"]
         self.assertEqual(len(public), 1)
-        self.assertEqual(public[0]["flags"], 0)
+        url, message = public[0]
+        self.assertEqual(url, "https://discord.com/api/v10/channels/888/messages")
+        self.assertEqual(message["flags"], 0)
         self.assertNotIn("presenter-only-password", json.dumps(public))
-        self.assertIn("https://watch.example.com/r/", public[0]["components"][0]["components"][0]["url"])
+        self.assertIn("https://watch.example.com/r/", message["components"][0]["components"][0]["url"])
         await self.interaction({"name": "stopstream"}, owner="200")
         await asyncio.wait_for(self.bot.idle(), 5)
         self.assertIn(room_id, self.hub.rooms, "An unlinked Discord account stopped another relay")
         self.assertEqual(len([c for c in self.transport.calls if c[0] == "POST"]), 1)
+        self.assertFalse(any(method == "DELETE" for method, _, _ in self.transport.calls))
+        self.bot.now = lambda: time.time() + 901
         await self.interaction({"name": "stopstream"})
         await asyncio.wait_for(self.bot.idle(), 5)
         self.assertNotIn(room_id, self.hub.rooms)
+        await asyncio.wait_for(asyncio.gather(*self.bot.announcements), 5)
+        self.assertIn(("DELETE", url + "/777", None), self.transport.calls)
 
     async def test_relay_can_disable_discord_start(self):
         await self.relay(allow=False)

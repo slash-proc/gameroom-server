@@ -5,6 +5,13 @@ import ssl
 from urllib.parse import urlsplit
 
 
+def bot_token_from_env():
+    token = os.environ.get("DISCORD_BOT_TOKEN", "")
+    if token and not re.fullmatch(r"[!-~]+", token):
+        raise ValueError("DISCORD_BOT_TOKEN must contain only printable ASCII without spaces")
+    return token
+
+
 @dataclass(frozen=True)
 class EmbeddedConfig:
     public_key: str
