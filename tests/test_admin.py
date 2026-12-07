@@ -147,7 +147,7 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
             await connect(ws_origin + "/control", ssl=self.tls, proxy=None, additional_headers=headers)
         self.assertNotIn(room["id"], self.hub.rooms)
 
-    async def test_stop_revokes_the_room_even_if_control_send_fails(self):
+    async def test_stop_keeps_the_room_even_if_control_send_fails(self):
         class OfflineControl:
             async def send(self, value):
                 raise ConnectionClosed(None, None)
@@ -158,9 +158,11 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         room = self.hub.new_room(device)
         results = await asyncio.gather(self.hub.stop(device), self.hub.stop(device))
         self.assertTrue(all(result["status"] == "stopped" for result in results))
-        self.assertNotIn(room["id"], self.hub.rooms)
-        self.assertEqual(room["watch_url"], "")
-        self.assertTrue(room["broadcast"].ended)
+        self.assertIn(room["id"], self.hub.rooms)
+        self.assertEqual(room["status"], "offline")
+        self.assertEqual(room["capture_epoch"], 1)
+        self.assertTrue(room["watch_url"])
+        self.assertFalse(room["broadcast"].ended)
 
     async def test_enrollment_commit_failure_preserves_pending_invitation(self):
         invitation = self.hub.issue_enrollment("Presenter")

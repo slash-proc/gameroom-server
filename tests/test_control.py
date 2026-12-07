@@ -144,18 +144,42 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ConnectionClosed):
             await viewer.recv()
         self.assertEqual(viewer.close_code, 1008)
+        viewer = await self.socket(f"/watch/{room_id}", protocols=["gameroom", f"token.{token}"], cookie=cookie)
+        self.assertEqual(json.loads(await viewer.recv())["source"], "Room test")
         status, stopped = await self.api("/api/discord/stop", {"user_id": "100"})
         self.assertEqual(status, 200)
-        self.assertEqual(stopped["status"], "stopped")
-        with self.assertRaises(InvalidStatus):
-            await self.socket(f"/watch/{room_id}", protocols=["gameroom", f"token.{token}"])
-        # A new /stream creates a fresh room and link.
+        self.assertEqual(stopped["status"], "offline")
+        self.assertEqual(stopped["room_id"], room_id)
+        self.assertEqual((await self.message(control, "command"))["action"], "stop")
+        self.assertEqual((await self.message(control, "state"))["status"], "stopped")
+        self.assertEqual(json.loads(await asyncio.wait_for(viewer.recv(), 3)), {"type": "offline"})
+        await asyncio.wait_for(publisher.wait_closed(), 3)
+        refused = await self.socket(f"/ingest/{room_id}", device["device_token"])
+        await asyncio.wait_for(refused.wait_closed(), 3)
+        self.assertEqual(refused.close_reason, "Capture stopped")
+        # A new capture resumes through the original viewer socket and link.
         status, restarted = await self.api("/api/discord/stream", {"user_id": "100"})
         self.assertEqual(status, 202)
-        self.assertNotEqual(restarted["room_id"], room_id)
+        self.assertEqual(restarted["room_id"], room_id)
+        self.assertEqual(restarted["capture_epoch"], state["capture_epoch"] + 1)
+        await self.message(control, "command")
+        await self.message(control, "state")
+        publisher = await self.socket(f"/ingest/{room_id}", device["device_token"])
+        await publisher.send(source_info("Resumed room", 320, 180, 30))
+        await publisher.send(record)
+        self.assertEqual(json.loads(await asyncio.wait_for(viewer.recv(), 3))["source"], "Resumed room")
+        self.assertEqual(await asyncio.wait_for(viewer.recv(), 3), record)
+        resumed = await self.message(control, "state")
+        self.assertEqual(resumed["watch_url"], synced["watch_url"])
+        status, _ = await self.api("/api/discord/watch", {
+            "room_id": room_id, "user_id": "200", "guild_id": "1", "channel_id": "2",
+            "nickname": "New viewer", "capture_epoch": state["capture_epoch"],
+        })
+        self.assertEqual(status, 409, "An old Discord announcement must not admit new viewers after restart")
         status, again = await self.api("/api/discord/stream", {"user_id": "100"})
         self.assertEqual(status, 202)
         self.assertEqual(again["room_id"], restarted["room_id"])
+        await self.message(control, "command")
         # A late error from the first capture cannot poison its replacement.
         await control.send(json.dumps({"type": "result", "request_id": command["request_id"],
                                        "ok": False, "error": "Old capture closed"}))
@@ -178,6 +202,10 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(current["status"], "error")
         self.assertEqual(current["error"], "Current capture failed")
+        await control.close()
+        await asyncio.wait_for(viewer.wait_closed(), 3)
+        async with self.http.get(self.http_url + parsed.path) as response:
+            self.assertEqual(response.status, 404)
 
     async def test_identity_separation_ownership_and_local_config_sync(self):
         first, first_control = await self.relay(saved=True)

@@ -282,7 +282,13 @@ class ControlHub:
     @staticmethod
     def room_state(room, discord=False):
         result = {"room_id": room["id"], "status": room["status"]}
-        if room["status"] == "live" and not discord:
+        if discord:
+            result["capture_epoch"] = room["capture_epoch"]
+        elif room["status"] == "offline":
+            # Existing presenters use "stopped" to put their capture controls
+            # back in Ready. The server still owns the room and viewer grants.
+            result["status"] = "stopped"
+        elif room["status"] == "live":
             result["watch_url"] = room["watch_url"]
         if room.get("error"):
             result["error"] = room["error"]
@@ -290,7 +296,7 @@ class ControlHub:
 
     async def live(self, room):
         device = self.devices.get(room["device_id"])
-        if room["status"] == "stopped" or device is None:
+        if room["status"] in ("stopped", "offline") or device is None:
             return
         room["status"] = "live"
         room.pop("error", None)
@@ -298,14 +304,14 @@ class ControlHub:
 
     async def offline(self, room):
         device = self.devices.get(room["device_id"])
-        if device and room["status"] not in ("stopped", "error"):
+        if device and room["status"] not in ("stopped", "offline", "error"):
             room["status"] = "starting"
             await self.state(device, room)
 
     def new_room(self, device):
         from .app import Broadcast
         room_id, token = secrets.token_urlsafe(18), secrets.token_urlsafe(32)
-        room = {"id": room_id, "device_id": device["id"], "status": "starting", "token_hash": digest(token),
+        room = {"id": room_id, "device_id": device["id"], "status": "starting", "capture_epoch": 0, "token_hash": digest(token),
                 "watch_url": f'{device["origin"]}/r/{room_id}#token={token}',
                 "discord_invites": {}, "discord_sessions": {},
                 "password_hash": device.get("viewer_password_hash", "")}
@@ -329,18 +335,29 @@ class ControlHub:
         room["broadcast"].ended = True
         return room
 
-    async def stop(self, device, send_command=True):
+    async def ingest(self, room, connection):
+        if room["status"] == "offline":
+            await connection.close(1000, "Capture stopped")
+        else:
+            await room["broadcast"].ingest(connection)
+
+    async def stop(self, device, *, discord=False):
         async with device.setdefault("transition", asyncio.Lock()):
-            room = self.remove_room(device)
+            room = self.rooms.get(device.get("room_id"))
             if room is None:
                 return {"status": "stopped"}
-            operations = [room["broadcast"].close_connections()]
-            if send_command:
-                operations.append(self.send(device, {"type": "command", "action": "stop",
-                                                     "request_id": secrets.token_hex(12)}))
-            await asyncio.gather(*operations, return_exceptions=True)
-            await self.state(device, room)
-            return self.room_state(room)
+            if room["status"] != "offline":
+                room["status"] = "offline"
+                room["capture_epoch"] += 1
+                room.pop("request_id", None)
+                room.pop("error", None)
+                with contextlib.suppress(ApiError):
+                    await self.send(device, {"type": "command", "action": "stop", "request_id": secrets.token_hex(12)})
+                with contextlib.suppress(ConnectionClosed, TimeoutError):
+                    await room["broadcast"].close_publisher()
+                if room["status"] != "stopped":
+                    await self.state(device, room)
+            return self.room_state(room, discord=discord)
 
     async def start(self, device, chosen, save_settings=False, action="start", request_id=None):
         chosen = settings(chosen)
@@ -362,6 +379,9 @@ class ControlHub:
         room = self.rooms.get(device.get("room_id"))
         if room is None:
             room = self.new_room(device)
+            previous = "offline", None, None
+        else:
+            previous = room["status"], room.get("request_id"), room.get("error")
         room["status"] = "starting"
         room.pop("error", None)
         room["request_id"] = request_id or secrets.token_hex(12)
@@ -369,8 +389,13 @@ class ControlHub:
             await self.send(device, {"type": "command", "action": action, "request_id": room["request_id"],
                                      "room_id": room["id"], "settings": chosen, "save_settings": bool(save_settings)})
         except (ApiError, asyncio.CancelledError):
-            self.remove_room(device)
-            await room["broadcast"].close_connections()
+            if room["status"] == "starting":
+                room["status"], old_request, old_error = previous
+                room.pop("request_id", None)
+                if old_request is not None:
+                    room["request_id"] = old_request
+                if old_error is not None:
+                    room["error"] = old_error
             raise
         if room["status"] == "stopped":
             raise ApiError(409, "stream_stopped", "The stream was stopped")
@@ -443,6 +468,10 @@ class ControlHub:
                 raise ApiError(403, "discord_disabled", "Discord viewing is unavailable")
             if room["status"] != "live":
                 raise ApiError(409, "stream_not_live", "The stream is not live")
+            if body.get("capture_epoch", room["capture_epoch"]) != room["capture_epoch"]:
+                raise ApiError(409, "watch_announcement_expired", "Open the current Watch stream button")
+            if room["broadcast"].has_discord_viewer(user_id):
+                return {"status": "already_watching"}
             code = ViewerAccess.discord_invite(room, {"name": viewer_name(body.get("nickname")),
                                                        "user_id": user_id, "guild_id": guild_id,
                                                        "channel_id": channel_id})
@@ -502,7 +531,7 @@ class ControlHub:
                 return self.discord_enrollment(body.get("user_id"), body.get("guild_id"), username=username)
         device = self.owner(body.get("user_id"))
         if path == "/api/discord/stop":
-            return await self.stop(device)
+            return await self.stop(device, discord=True)
         if path != "/api/discord/stream":
             raise ApiError(404, "not_found", "Unknown control endpoint")
         if not device.get("settings_synced"):
@@ -605,7 +634,7 @@ class ControlHub:
                             room = self.rooms.get(device.get("room_id"))
                             # A cancelled capture may finish after a replacement
                             # has started. Only the current command can fail it.
-                            if room and room["status"] != "stopped" and message.get("request_id") == room.get("request_id"):
+                            if room and room.get("request_id") and message.get("request_id") == room["request_id"]:
                                 room["status"] = "error"
                                 room["error"] = str(message.get("error", "Relay could not start the stream"))[:512]
                                 await self.state(device, room)
@@ -642,4 +671,6 @@ class ControlHub:
             if device.get("socket") is connection:
                 device.pop("socket", None)
                 device.pop("settings_synced", None)
-                await self.stop(device, send_command=False)
+                room = self.remove_room(device)
+                if room:
+                    await room["broadcast"].close_connections()

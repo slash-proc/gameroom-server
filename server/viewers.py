@@ -121,17 +121,25 @@ class ViewerAccess:
         for hashed, invite in tuple(invites.items()):
             if invite["expires"] <= now:
                 invites.pop(hashed)
+            elif invite["identity"]["user_id"] == identity["user_id"]:
+                return invite["code"]
         code = secrets.token_urlsafe(32)
-        invites[digest(code)] = {**identity, "expires": now + cls.invite_lifetime}
+        invites[digest(code)] = {"code": code, "identity": identity, "expires": now + cls.invite_lifetime}
         return code
 
     @classmethod
     def redeem_discord_invite(cls, response, room, code):
         key = digest(code) if isinstance(code, str) and code.isascii() and len(code) == 43 else ""
-        identity = room["discord_invites"].pop(key, None)
+        invites = room["discord_invites"]
+        invite = invites.get(key)
         now = time.monotonic()
-        if not identity or identity["expires"] <= now:
+        if not invite or invite["expires"] <= now:
+            invites.pop(key, None)
             raise ApiError(401, "invalid_viewer_invite", "Open a new watch link in Discord")
+        identity = invite["identity"]
+        if room["broadcast"].has_discord_viewer(identity["user_id"]):
+            raise ApiError(409, "already_watching", "Already watching")
+        del invites[key]
         token = secrets.token_urlsafe(32)
         sessions = room["discord_sessions"]
         for hashed, session in tuple(sessions.items()):

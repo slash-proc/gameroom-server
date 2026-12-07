@@ -295,7 +295,7 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(command["action"], "start")
         await self.interaction({"name": "stopstream"})
         await asyncio.wait_for(self.bot.idle(), 5)
-        self.assertFalse(self.hub.rooms)
+        self.assertEqual(self.hub.rooms[command["room_id"]]["status"], "offline")
 
     async def request_enrollment(self, owner, guild_id):
         first_call = len(self.transport.calls)
@@ -351,7 +351,7 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.bot.enrolling, "Keep waiting if capture stops before producing video")
             await control.send('{"type":"action","action":"start"}')
             command = await self.message(control, "command")
-            self.assertNotEqual(command["room_id"], stopped_room)
+            self.assertEqual(command["room_id"], stopped_room)
             self.assertEqual((await self.message(control, "state"))["status"], "starting")
         self.assertFalse(any(method == "POST" for method, _, _ in self.transport.calls[first_call:]))
         publisher = await connect(self.ws_url + "/ingest/" + command["room_id"], ssl=self.tls, proxy=None,
@@ -370,7 +370,7 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(public[0][0], webhook + "?wait=true")
         self.assertEqual(public[0][1]["flags"], 0)
         button = public[0][1]["components"][0]["components"][0]
-        self.assertEqual(button["custom_id"], f'watch:{live["room_id"]}:{guild_id}:888')
+        self.assertEqual(button["custom_id"], f'watch:{live["room_id"]}:{guild_id}:888:{int(previous_token is not None)}')
         self.assertNotIn("url", button, "The public button must not carry a viewing grant")
         self.assertEqual(deliveries[-2][0], "PATCH")
         self.assertNotIn(token, deliveries[-2][2]["content"])
@@ -494,8 +494,9 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message["flags"], 0)
         self.assertNotIn("presenter-only-password", json.dumps(public))
         button = message["components"][0]["components"][0]
-        self.assertEqual(button["custom_id"], f"watch:{room_id}:987654321:888")
+        self.assertEqual(button["custom_id"], f"watch:{room_id}:987654321:888:0")
         self.assertNotIn("url", button)
+        self.assertFalse(button.get("disabled"))
 
         click = {"custom_id": button["custom_id"]}
         rejected = await self.interaction(click, owner="200", interaction_type=3, guild_id="987654321", channel_id="999")
@@ -506,9 +507,15 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         method, delivery, private = self.transport.calls[-1]
         self.assertEqual(method, "PATCH")
         self.assertTrue(delivery.endswith(f"/test-interaction-{self.sequence}/messages/@original"))
-        link = private["components"][0]["components"][0]
+        disabled, link = private["components"][0]["components"]
+        self.assertEqual(disabled["label"], "Watch stream")
+        self.assertIs(disabled["disabled"], True)
         self.assertEqual(link["label"], "Open player")
         self.assertEqual(urlsplit(link["url"]).path, f"/r/{room_id}")
+        await self.interaction(click, owner="200", interaction_type=3, guild_id="987654321")
+        await asyncio.wait_for(self.bot.idle(), 5)
+        retry = self.transport.calls[-1][2]["components"][0]["components"]
+        self.assertEqual(retry, [disabled, link])
         code = parse_qs(urlsplit(link["url"]).fragment)["invite"][0]
         async with self.http.post(self.url + f"/api/viewer/{room_id}/invite", json={"code": code}) as response:
             self.assertEqual(response.status, 204)
@@ -541,6 +548,15 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
                            additional_headers={"Cookie": discord_cookie}) as discord_viewer:
             await discord_viewer.recv()
             await expect_roster(["Discord viewer"])
+            await self.interaction(click, owner="200", interaction_type=3, guild_id="987654321")
+            await asyncio.wait_for(self.bot.idle(), 5)
+            private = self.transport.calls[-1][2]
+            self.assertEqual(private["content"], "Already watching.")
+            self.assertEqual(private["components"][0]["components"], [disabled])
+            await self.interaction(click, owner="201", interaction_type=3, guild_id="987654321")
+            await asyncio.wait_for(self.bot.idle(), 5)
+            other_link = self.transport.calls[-1][2]["components"][0]["components"][1]
+            self.assertNotEqual(other_link["url"], link["url"])
             async with connect(view_url, ssl=self.tls, proxy=None,
                                subprotocols=["gameroom", f"token.{token}", f"name.{direct_name}"],
                                additional_headers={"Cookie": direct_cookie}) as direct_viewer:
@@ -552,6 +568,10 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("<li>Discord viewer</li><li>&lt;Direct viewer&gt;</li>", body)
             await expect_roster(["Discord viewer"])
         await expect_roster([])
+        await self.interaction(click, owner="200", interaction_type=3, guild_id="987654321")
+        await asyncio.wait_for(self.bot.idle(), 5)
+        new_link = self.transport.calls[-1][2]["components"][0]["components"][1]
+        self.assertNotEqual(new_link["url"], link["url"])
         if output := os.environ.get("GAMEROOM_VIEWER_TRANSCRIPT"):
             initial = {key: live_state[key] for key in ("type", "room_id", "status")}
             Path(output).write_text(json.dumps([managed_name, initial, *transcript], indent=2) + "\n")
@@ -564,9 +584,11 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.bot.now = lambda: time.time() + 901
         await self.interaction({"name": "stopstream"})
         await asyncio.wait_for(self.bot.idle(), 5)
-        self.assertNotIn(room_id, self.hub.rooms)
+        self.assertEqual(self.hub.rooms[room_id]["status"], "offline")
         await asyncio.wait_for(asyncio.gather(*self.bot.announcements), 5)
         self.assertIn(("DELETE", url + "/777", None), self.transport.calls)
+        async with self.http.get(self.url + f"/status/{room_id}") as response:
+            self.assertEqual(response.status, 200, "The existing Discord browser grant should survive capture stop")
 
     async def test_relay_can_disable_discord_start(self):
         await self.relay(allow=False)

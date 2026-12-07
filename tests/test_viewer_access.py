@@ -112,9 +112,12 @@ class ViewerAccessTests(unittest.IsolatedAsyncioTestCase):
             cookie = f"{name}={morsel.value}"
         async with await self.redeem_discord_invite(code) as response:
             self.assertEqual(response.status, 401)
+        pending = discord_invite(self.room, "Discord name")
         async with await self.watch(token="", cookie=cookie, name_protocol="name.Rm9yZ2Vk") as socket:
             self.assertEqual(json.loads(await socket.recv())["type"], "offline")
             self.assertEqual(self.room["broadcast"].viewer_names(), ["Discord name"])
+            async with await self.redeem_discord_invite(pending) as response:
+                self.assertEqual(response.status, 409)
         with self.assertRaises(InvalidStatus):
             await self.watch(other, "", cookie)
         device = self.server.hub.devices[self.room["device_id"]]
@@ -123,7 +126,7 @@ class ViewerAccessTests(unittest.IsolatedAsyncioTestCase):
             await socket.recv()
         async with await self.login() as response:
             self.assertEqual(response.status, 403)
-        await self.server.hub.stop(device, send_command=False)
+        await self.server.hub.revoke_device(device["id"])
         with self.assertRaises(InvalidStatus):
             await self.watch(token="", cookie=cookie)
 

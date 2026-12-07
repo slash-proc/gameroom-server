@@ -113,7 +113,7 @@ class GameroomBot:
                 await asyncio.sleep(min(5, max(0.25, delay)) if isinstance(delay, (int, float)) else 1)
         LOG.warning("Could not delete the Discord watch message after retrying")
 
-    async def watch_announcement(self, room_path, url, headers, expires_at):
+    async def watch_announcement(self, room_path, url, headers, expires_at, capture_epoch=None):
         try:
             while expires_at is None or self.now() < expires_at:
                 await asyncio.sleep(ANNOUNCEMENT_POLL_SECONDS)
@@ -129,6 +129,8 @@ class GameroomBot:
                     continue
                 else:
                     if state.get("status") in ("stopped", "error", "offline"):
+                        break
+                    if capture_epoch is not None and state.get("capture_epoch") != capture_epoch:
                         break
             else:
                 LOG.info("Discord watch message cleanup expired. Set DISCORD_BOT_TOKEN for longer streams")
@@ -148,14 +150,17 @@ class GameroomBot:
             raise RuntimeError("Discord channel unavailable.")
         return guild, channel
 
-    async def post_live(self, interaction, room, room_path):
+    async def post_live(self, interaction, room, room_path, capture_epoch=None):
         guild, channel = self.watch_context(interaction)
         # Complete the private response before sending a public follow-up.
         await self.discord(interaction, {"content": "Stream live. Use `/stopstream` to stop.",
                                          "components": [], "embeds": []})
+        watch_id = f"watch:{room}:{guild}:{channel}"
+        if capture_epoch is not None:
+            watch_id += f":{capture_epoch}"
         announcement = {"content": "Stream live.", "flags": 0,
             "components": [{"type": 1, "components": [{"type": 2, "style": 1,
-                "label": "Watch stream", "custom_id": f"watch:{room}:{guild}:{channel}"}]}]}
+                "label": "Watch stream", "custom_id": watch_id}]}]}
         headers = None
         expires_at = None
         if self.bot_token and guild != "0":
@@ -177,24 +182,30 @@ class GameroomBot:
             expires_at = self.recent.get(interaction.get("id"), self.now() + 900)
         message_id = message.get("id") if isinstance(message, dict) else None
         if isinstance(message_id, str) and re.fullmatch(r"[0-9]+", message_id):
-            task = asyncio.create_task(self.watch_announcement(room_path, f"{url}/{message_id}", headers, expires_at))
+            task = asyncio.create_task(self.watch_announcement(room_path, f"{url}/{message_id}", headers, expires_at, capture_epoch))
             self.announcements.add(task)
             task.add_done_callback(self.announcements.discard)
         else:
             LOG.warning("Discord returned no watch message ID for cleanup")
 
-    async def open_player(self, interaction, room, user_id, member, user):
+    async def open_player(self, interaction, room, user_id, member, user, capture_epoch):
         guild, channel = self.watch_context(interaction)
         nickname = member.get("nick") or user.get("global_name") or user.get("username")
-        result = await self.api("/api/discord/watch", {"room_id": room, "user_id": user_id,
-            "guild_id": guild, "channel_id": channel, "nickname": nickname})
-        link = result.get("watch_url", "")
-        parsed = urlsplit(link)
-        if parsed.scheme != "https" or not parsed.hostname:
-            raise RuntimeError("The server returned a watch link without HTTPS.")
-        await self.discord(interaction, {"content": "", "components": [
-            {"type": 1, "components": [{"type": 2, "style": 5, "label": "Open player", "url": link}]},
-        ]})
+        request = {"room_id": room, "user_id": user_id, "guild_id": guild, "channel_id": channel, "nickname": nickname}
+        if capture_epoch is not None:
+            request["capture_epoch"] = int(capture_epoch)
+        result = await self.api("/api/discord/watch", request)
+        buttons = [{"type": 2, "style": 2, "label": "Watch stream", "custom_id": "watch_link_sent", "disabled": True}]
+        if result.get("status") == "already_watching":
+            content = "Already watching."
+        else:
+            content = ""
+            link = result.get("watch_url", "")
+            parsed = urlsplit(link)
+            if parsed.scheme != "https" or not parsed.hostname:
+                raise RuntimeError("The server returned a watch link without HTTPS.")
+            buttons.append({"type": 2, "style": 5, "label": "Open player", "url": link})
+        await self.discord(interaction, {"content": content, "components": [{"type": 1, "components": buttons}]})
 
     async def start(self, interaction, owner, username=None):
         job = asyncio.current_task()
@@ -239,14 +250,15 @@ class GameroomBot:
                         for _ in range(600):
                             state = await self.api("/api/discord/enrollment-status", enrollment)
                             if state.get("status") == "live" and isinstance(state.get("room_id"), str):
-                                live = state["room_id"]
+                                live = state
                                 break
                             connected = connected or state.get("connected") is True
                             await self.pause(1)
                 except TimeoutError:
                     pass
                 if live is not None:
-                    await self.post_live(interaction, live, self.room_path(live, owner))
+                    room = live["room_id"]
+                    await self.post_live(interaction, room, self.room_path(room, owner), live.get("capture_epoch"))
                     return
                 message = ("No video arrived. Run `/stream` to start from Discord."
                            if connected else "Enrollment timed out. Run `/stream` again for a new token.")
@@ -259,12 +271,15 @@ class GameroomBot:
         if not isinstance(room, str) or not room:
             raise RuntimeError("The server did not return a stream room.")
         room_path = self.room_path(room, owner)
+        capture_epoch = response.get("capture_epoch")
         try:
             async with asyncio.timeout(60):
                 for _ in range(60):
                     state = await self.api(room_path)
+                    if capture_epoch is not None and state.get("capture_epoch") != capture_epoch:
+                        raise RuntimeError("The stream stopped before video arrived.")
                     if state.get("status") == "live":
-                        await self.post_live(interaction, room, room_path)
+                        await self.post_live(interaction, room, room_path, state.get("capture_epoch"))
                         return
                     if state.get("status") in ("error", "stopped", "offline"):
                         raise RuntimeError(str(state.get("error") or "The relay stopped before video arrived."))
@@ -296,16 +311,17 @@ class GameroomBot:
         self.recent[identifier] = self.now() + 900
         data = interaction.get("data") or {}
         if interaction.get("type") == 3:
-            watch = re.fullmatch(r"watch:([A-Za-z0-9_-]{1,32}):([0-9]{1,20}):([0-9]{1,20})", str(data.get("custom_id", "")))
+            watch = re.fullmatch(r"watch:([A-Za-z0-9_-]{1,32}):([0-9]{1,20}):([0-9]{1,20})(?::([0-9]{1,10}))?",
+                                 str(data.get("custom_id", "")))
             if watch:
-                room, guild, channel = watch.groups()
+                room, guild, channel, capture_epoch = watch.groups()
                 try:
                     context = self.watch_context(interaction)
                 except RuntimeError:
                     return ephemeral("Discord channel unavailable.")
                 if context != (guild, channel):
                     return ephemeral("Open the watch button in its original channel.")
-                self.background(interaction, lambda: self.open_player(interaction, room, owner, member, user))
+                self.background(interaction, lambda: self.open_player(interaction, room, owner, member, user, capture_epoch))
                 return {"type": 5, "data": {"flags": 64}}
         if interaction.get("type") == 2:
             if data.get("name") == "stream":

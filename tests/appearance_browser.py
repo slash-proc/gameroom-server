@@ -85,6 +85,25 @@ async def check_phone_playback(browser, watch_url):
         await context.close()
 
 
+async def check_playback_requirements(browser, watch_url):
+    context = await browser.new_context(ignore_https_errors=True, is_mobile=True, has_touch=True,
+                                        user_agent='Mozilla/5.0 (Android 15; Mobile) Gecko/161.0 Firefox/161.0')
+    try:
+        page = await context.new_page()
+        await page.add_init_script('window.VideoDecoder = window.AudioDecoder = window.MediaSource = undefined')
+        await page.goto(watch_url, wait_until='networkidle')
+        await unlock(page)
+        watch = page.locator('#watch')
+        await watch.tap()
+        await page.get_by_text('WebCodecs decoding unavailable. Try Chrome for Android.', exact=True).wait_for()
+
+        await page.evaluate("Object.defineProperty(window, 'isSecureContext', {value: false})")
+        await watch.tap()
+        await page.get_by_text('A trusted HTTPS connection is required', exact=True).wait_for()
+    finally:
+        await context.close()
+
+
 async def main():
     directory = Path('/app/build/browser/appearance')
     directory.mkdir(parents=True, exist_ok=True)
@@ -110,6 +129,7 @@ async def main():
             page = await context.new_page()
             page.on('pageerror', lambda error: errors.append(str(error)))
             await page.goto(room['watch_url'], wait_until='networkidle')
+            await check_playback_requirements(browser, room['watch_url'])
             await page.locator('#stream-password').fill('incorrect')
             await page.locator('#unlock-stream').click()
             await page.wait_for_function("document.getElementById('access-status').textContent === 'Incorrect password'")

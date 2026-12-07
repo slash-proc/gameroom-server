@@ -63,9 +63,10 @@ The native relay is maintained in
 Each viewer has an independent bounded outgoing queue, so a slow connection
 cannot block the other viewers. A viewer that exceeds the queue/time limits is
 disconnected and can press Watch to rejoin at a fresh keyframe. The player's
-local Playback FPS selector offers Source (default), 120, 60 and 30 fps. This
-skips displayed frames after decoding; incoming bandwidth, audio and the source
-quality stay unchanged.
+local Playback FPS selector offers Auto (default), Source, 120, 60 and 30 fps.
+Auto estimates display cadence and caps high-rate playback at 60 fps if the
+renderer repeatedly drops frames. Frame limits apply after decoding. Incoming
+bandwidth, audio and source quality stay unchanged.
 
 Clipping starts off in each watch tab. Enable **Clipping**, choose a duration
 within **Buffered**, and select **Save clip** to download an MP4 with the source

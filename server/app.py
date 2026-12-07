@@ -24,8 +24,9 @@ MAX_PACKET = 4 * 1024 * 1024 + 32
 class ViewerFeed:
     """One bounded outgoing stream; network writes never run in ingest."""
 
-    def __init__(self, broadcast, connection):
+    def __init__(self, broadcast, connection, discord_user_id=None):
         self.broadcast, self.connection = broadcast, connection
+        self.discord_user_id = discord_user_id
         self.queue = asyncio.Queue(maxsize=broadcast.viewer_queue_packets)
         self.queued_bytes = 0
         self.closed = False
@@ -141,6 +142,9 @@ class Broadcast:
     def viewer_names(self):
         return list(self.viewers.values())
 
+    def has_discord_viewer(self, user_id):
+        return any(feed.discord_user_id == user_id for feed in self.feeds.values())
+
     def process_request(self, connection, request):
         path = urlsplit(request.path).path
         if request.headers.get("Upgrade", "").lower() == "websocket":
@@ -163,6 +167,7 @@ class Broadcast:
             "/admin.js": ("admin.js", "text/javascript"),
             "/admin.css": ("admin.css", "text/css"),
             "/player.js": ("player.js", "text/javascript"),
+            "/native-playback.js": ("native-playback.js", "text/javascript"),
             "/clips.js": ("clips.js", "text/javascript"),
             "/clip-worker.js": ("clip-worker.js", "text/javascript"),
             "/appearance.js": ("appearance.js", "text/javascript"),
@@ -279,12 +284,12 @@ class Broadcast:
             async with asyncio.timeout(1):
                 await publisher.send(json.dumps({"type": "request_idr"}))
 
-    async def watch(self, connection, name="Guest"):
+    async def watch(self, connection, name="Guest", *, discord_user_id=None):
         if self.ended:
             await connection.close(1000, "Stream ended")
             return
         self.viewers[connection] = name
-        feed = ViewerFeed(self, connection)
+        feed = ViewerFeed(self, connection, discord_user_id)
         self.feeds[connection] = feed
         if self.on_viewers:
             self.on_viewers()
@@ -305,6 +310,10 @@ class Broadcast:
         connections = tuple(self.viewers) + ((self.publisher,) if self.publisher else ())
         await asyncio.gather(*(asyncio.wait_for(connection.close(1000, "Stream ended"), 2)
                                for connection in connections), return_exceptions=True)
+
+    async def close_publisher(self):
+        if self.publisher is not None:
+            await asyncio.wait_for(self.publisher.close(1000, "Capture stopped"), 2)
 
     async def handler(self, connection):
         path = urlsplit(connection.request.path).path

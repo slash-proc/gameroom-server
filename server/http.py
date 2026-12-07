@@ -196,15 +196,15 @@ class HttpServer:
                 device = self.hub.authenticate_device(request)
                 if device["id"] != room["device_id"]:
                     raise ApiError(403, "wrong_relay", "This room belongs to another relay")
-                return await self.socket(request, room["broadcast"].ingest)
+                return await self.socket(request, lambda connection: self.hub.ingest(room, connection))
             offered = [value.strip() for value in request.headers.get("Sec-WebSocket-Protocol", "").split(",")]
             supplied = next((value[6:] for value in offered if value.startswith("token.")), "")
-            name = self.authorize_viewer(request, room, supplied)
-            if name is None:
-                name = nickname_from_protocol(offered)
+            identity = self.authorize_viewer(request, room, supplied)
+            name = identity["name"] if identity else nickname_from_protocol(offered)
+            user_id = identity["user_id"] if identity else None
             # Keep the previous application name as an alias for already-open
             # players. The token protocol is never selected or reflected.
-            return await self.socket(request, lambda connection: room["broadcast"].watch(connection, name),
+            return await self.socket(request, lambda connection: room["broadcast"].watch(connection, name, discord_user_id=user_id),
                                      protocols=("gameroom", "screenroom"))
         if path.startswith("/status/"):
             room = self.hub.room(path[len("/status/"):])
@@ -245,7 +245,7 @@ class HttpServer:
         if not token:
             identity = self.viewer_access.discord_identity(request, room)
             if identity:
-                return identity["name"]
+                return identity
         self.hub.authenticate_viewer(room, token)
         if not self.viewer_access.authenticated(request, room):
             raise ApiError(401, "stream_password_required", "Enter the stream password")

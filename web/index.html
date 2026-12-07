@@ -50,6 +50,7 @@
           <div class="player-stage" id="player-stage">
             <div class="screen" id="screen">
               <canvas id="video" width="1280" height="720" aria-label="Live video"></canvas>
+              <video id="native-video" playsinline aria-label="Live video" hidden></video>
               <div class="screen-grain"></div>
               <div class="waiting" id="waiting">
                 <h1 id="waiting-title" hidden></h1>
@@ -77,7 +78,7 @@
                   <label for="volume">Volume</label><input id="volume" type="range" min="0" max="100" value="100" step="1" aria-label="Playback volume" disabled>
                   <span class="control-divider"></span><span id="sound-label">Sound off</span>
                 </div>
-                <label class="playback-limit"><span>Playback FPS</span><select id="playback-fps"><option value="0">Source</option><option value="120">120</option><option value="60">60</option><option value="30">30</option></select></label>
+                <label class="playback-limit"><span>Playback FPS</span><select id="playback-fps"><option value="auto">Auto</option><option value="0">Source</option><option value="120">120</option><option value="60">60</option><option value="30">30</option></select></label>
               </div>
             </div>
           </div>

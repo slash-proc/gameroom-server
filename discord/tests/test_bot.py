@@ -87,6 +87,15 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(starts), 1)
         self.assertEqual(starts[0]["body"], {"user_id": "42"})
 
+    async def test_announcement_is_removed_after_capture_restarts_in_same_room(self):
+        bot, calls = self.mock(lambda call: Response(204, {}) if call["method"] == "DELETE"
+                               else {"status": "live", "capture_epoch": 1})
+        url = "https://discord.com/api/v10/channels/1234/messages/5678"
+        with patch("gameroom_discord_bot.app.ANNOUNCEMENT_POLL_SECONDS", 0):
+            await asyncio.wait_for(bot.watch_announcement("/api/rooms/room-1?user_id=42", url, None, None, 0), 1)
+        self.assertEqual([(call["method"], call["url"]) for call in calls],
+                         [("GET", "https://gameroom.test/api/rooms/room-1?user_id=42"), ("DELETE", url)])
+
     async def test_enrollment_timeout_clears_the_private_token(self):
         def handler(call):
             if call["url"].endswith("/api/discord/stream"):

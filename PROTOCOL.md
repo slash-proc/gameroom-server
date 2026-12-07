@@ -27,8 +27,9 @@ messages, including keyboard, mouse, and gamepad messages.
 A viewing URL is `/r/<room>#token=<viewing-secret>`. The fragment stays in the
 browser and is not included in the HTTP request. HTMX status polling uses
 `Authorization: Bearer <viewing-secret>` on `/status/<room>`. Ordinary links also
-require a stream password grant. Stop or relay
-disconnect revokes the room and closes its viewers.
+require a stream password grant. Stopping capture keeps the room, its viewing
+link, and its viewer connections. The viewer receives `{type:"offline"}` until
+capture resumes. Presenter disconnect or access revocation closes the room.
 
 The optional compatibility route `/ingest` uses a shared `RELAY_TOKEN`.
 Anonymous `/watch` is disabled regardless of that compatibility setting.
@@ -58,8 +59,11 @@ confirms the channel and issues a private **Open player** link using the
 viewer's server nickname, Discord display name, or username. The player redeems
 the `#invite` fragment at `POST /api/viewer/<room>/invite` with `{code}`. The
 code is room-scoped, expires after five minutes, and can be redeemed once. The
-resulting Secure, HttpOnly cookie permits room status and viewing without a
-password. The server supplies this viewer's name from the redeemed grant.
+same Discord account receives the same pending link until it is redeemed or
+expires. While that account is watching, the bot reports that it is already
+watching. The resulting Secure, HttpOnly cookie permits room status and
+viewing without a password. The server supplies this viewer's name from the
+redeemed grant.
 
 ## Identity and controls
 
@@ -132,7 +136,10 @@ capture command can affect current room state. A link action returns
 State messages are `{type:"state",room_id?,status,watch_url?,error?}`. A stream
 is `live` only after a valid video keyframe arrives; only then is its viewing
 link advertised. Applying new settings restarts capture in the same room and
-retains the viewing link and viewer connection.
+retains the viewing link and viewer connection. An explicit stop returns
+the presenter to `stopped` and keeps the room available for the next start.
+The Discord API reports `offline` and increments `capture_epoch` so the bot can
+remove the announcement for the preceding capture.
 
 On the owning presenter's control socket, the server sends full roster
 snapshots as `{type:"viewers",room_id,viewers:["Nickname","Discord name"]}` after
@@ -153,7 +160,7 @@ The separate Discord bot authenticates with `BOT_CONTROL_TOKEN`:
 | --- | --- |
 | `POST /api/discord/link` | `{user_id,code}` |
 | `POST /api/discord/stream` | `{user_id,guild_id?,username?}` |
-| `POST /api/discord/watch` | `{room_id,user_id,guild_id,channel_id,nickname}` for the verified viewer interaction |
+| `POST /api/discord/watch` | `{room_id,user_id,guild_id,channel_id,nickname,capture_epoch?}` for the verified viewer interaction |
 | `GET /api/rooms/<room>` | `?user_id=<caller>` |
 | `POST /api/discord/stop` | `{user_id}` |
 
@@ -226,17 +233,22 @@ Wasmtime to validate records and codec state. The browser runs the same module t
 validate records, parse codec headers, derive codec strings and identify keyframes.
 H.264 is converted to AVCC with an AVC decoder description. HEVC stays in Annex B
 with VPS/SPS/PPS in-band. AV1 stays in low-overhead OBU format with sequence headers
-in-band. Browser WebCodecs perform video and audio decoding; Web Audio plays
-decoded audio. WASM is a processing core, not a
-software video decoder. Hardware decoding is used when the browser supports
-it. No benchmark claim is made for WASM versus native code.
+in-band. Browser WebCodecs perform video and audio decoding and Web Audio
+plays decoded audio. A browser without WebCodecs can play supported codecs
+through Media Source Extensions. The player repackages the same encoded packets
+as fragmented MP4, feeds a native video element, and keeps a bounded playback
+buffer. Browsers choose the native playback cadence. WASM parses media packets.
 
-The player's local **Playback FPS** selector defaults to Source and can cap
-display at 120, 60 or 30 fps. It skips decoded video outputs using their source
-timestamps, without removing encoded reference frames. Audio, incoming bitrate,
-and decoder input remain unchanged. The preference is stored in that browser
-and does not change the stream or other viewers. Pending render frames are
-bounded, and discarded decoded frames release their resources immediately.
+For WebCodecs playback, the local **Playback FPS** selector defaults to Auto. Auto estimates
+the display cadence from foreground animation frames. If the estimate is
+unavailable, desktop uses Source and mobile uses 60 fps. Mobile uses a cap
+above 60 fps when it observes a stable higher cadence. If the renderer
+repeatedly drops frames above 60 fps, Auto caps playback at 60 fps for the
+current viewing session. Source and manual caps of 120, 60 and 30 fps are also
+available. The player skips decoded video outputs using their source timestamps.
+Audio, incoming bitrate, and decoder input remain unchanged. The browser
+stores its own preference. The player bounds pending render frames and
+releases discarded frames immediately.
 
 The WASM ABI exports input/output/configuration buffer pointers and lengths,
 `process_packet(length)`, packet type/flags/timestamp/duration, and the codec

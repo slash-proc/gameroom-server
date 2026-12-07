@@ -76,13 +76,17 @@ $('password-form').addEventListener('submit', async event => {
 checkViewerAccess();
 const canvas = $('video');
 const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
+const nativeVideo = $('native-video');
+const useNativePlayback = !window.VideoDecoder || !window.AudioDecoder;
+canvas.hidden = useNativePlayback;
 const stageControls = $('stage-controls-toggle');
-const clips = new ClipControls(() => {
+function requestKeyframe() {
   if (!viewerAuthorized || socket?.readyState !== WebSocket.OPEN) return;
   fetch(`/api/viewer/${room}/keyframe`, { method: 'POST', headers: viewerHeaders })
     .catch(() => {});
-});
-let core, socket, video, audio, audioContext, volumeGain, source;
+}
+const clips = new ClipControls(requestKeyframe);
+let core, socket, video, audio, audioContext, volumeGain, source, nativePlayback;
 let generation = 0, revision = -1, muted = true;
 let clipEpoch = 0;
 // Reuse existing volume preferences when upgrading to the new application name.
@@ -90,8 +94,14 @@ let volume = Math.max(0, Math.min(1, Number(localStorage.getItem('gameroom.volum
 if (!Number.isFinite(volume)) volume = 1;
 localStorage.setItem('gameroom.volume', String(volume));
 let previousVolume = volume || 1;
-let playbackFps = Number(localStorage.getItem('gameroom.playbackFps') || 0);
-if (![0, 30, 60, 120].includes(playbackFps)) playbackFps = 0;
+const playbackOptions = ['auto', '0', '30', '60', '120'];
+const savedPlaybackFps = localStorage.getItem('gameroom.playbackFps');
+let playbackPreference = playbackOptions.includes(savedPlaybackFps) ? savedPlaybackFps : 'auto';
+const mobilePlayback = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+  matchMedia('(pointer: coarse)').matches;
+const SAFE_FPS = 60;
+let displayFps = 0, playbackFps = 0, refreshSample = 0, safePlayback = false;
+let dropCount = 0, dropWindowStart = 0;
 let timeline = null;
 let fpsStart = 0, fpsFrames = 0, measuredFps = 0;
 const timers = new Map(), sounds = new Set();
@@ -101,6 +111,73 @@ const MAX_VIDEO_DECODE_QUEUE = 24, MAX_AUDIO_DECODE_QUEUE = 50;
 const MAX_AUDIO_CLOCK_DRIFT = 0.025;
 let reconnectTimer, opening = false;
 let renderOrigin = null, renderSlot = -1;
+
+function measureDisplayFps() {
+  return new Promise(resolve => {
+    let frame, last;
+    const intervals = [];
+    const finish = fps => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timeout);
+      resolve(fps);
+    };
+    const timeout = setTimeout(() => finish(0), 1500);
+    const sample = now => {
+      if (last !== undefined) intervals.push(now - last);
+      last = now;
+      if (intervals.length < 30) {
+        frame = requestAnimationFrame(sample);
+      } else {
+        intervals.sort((a, b) => a - b);
+        const median = intervals[intervals.length / 2];
+        const tolerance = Math.max(0.75, median * 0.12);
+        const steady = intervals.filter(interval => Math.abs(interval - median) <= tolerance).length;
+        finish(median >= 2 && steady >= 24 ? Math.round(1000 / median) : 0);
+      }
+    };
+    frame = requestAnimationFrame(sample);
+  });
+}
+
+function updatePlaybackRate() {
+  let fps = Number(playbackPreference);
+  if (playbackPreference === 'auto') {
+    const target = mobilePlayback ? Math.max(SAFE_FPS, displayFps) : displayFps;
+    fps = safePlayback ? Math.min(target || SAFE_FPS, SAFE_FPS) : target;
+  }
+  if (fps !== playbackFps) {
+    playbackFps = fps;
+    resetRendering();
+  }
+}
+
+async function updateDisplayRate() {
+  const sample = ++refreshSample;
+  if (playbackPreference !== 'auto' || document.hidden) return;
+  const fps = await measureDisplayFps();
+  if (sample === refreshSample && playbackPreference === 'auto' && !document.hidden) {
+    displayFps = fps;
+    updatePlaybackRate();
+  }
+}
+
+function canReducePlaybackRate() {
+  return playbackPreference === 'auto' && !document.hidden && source?.fps > SAFE_FPS &&
+    (playbackFps === 0 || playbackFps > SAFE_FPS);
+}
+
+function recordRenderDrop() {
+  if (!canReducePlaybackRate()) return;
+  const now = performance.now();
+  if (now - dropWindowStart > 1000) {
+    dropWindowStart = now;
+    dropCount = 0;
+  }
+  if (++dropCount >= 3) {
+    safePlayback = true;
+    updatePlaybackRate();
+  }
+}
 
 function resetRendering() {
   for (const [timer, frame] of timers) { clearTimeout(timer); frame.close(); }
@@ -131,11 +208,25 @@ function showError(error) {
 
 function updateVolume() {
   if (volumeGain) volumeGain.gain.setTargetAtTime(muted ? 0 : volume, audioContext.currentTime, 0.01);
+  if (useNativePlayback) {
+    nativeVideo.muted = muted;
+    nativeVideo.volume = volume;
+  }
   $('volume').value = String(Math.round(volume * 100));
   $('volume').setAttribute('aria-valuetext', `${Math.round(volume * 100)} percent`);
   $('sound').setAttribute('aria-pressed', String(!muted));
   $('sound').setAttribute('aria-label', muted ? 'Turn sound on' : 'Mute sound');
   $('sound-label').textContent = muted ? 'Sound off' : `Volume ${Math.round(volume * 100)}%`;
+}
+
+function resumeSound() {
+  if (useNativePlayback) {
+    const playback = nativePlayback;
+    if (!$('screen').classList.contains('playing')) return;
+    nativeVideo.play().catch(error => {
+      if (nativePlayback === playback && error.name !== 'AbortError') showError(error);
+    });
+  } else audioContext?.resume().catch(showError);
 }
 
 function clock(timestamp) {
@@ -146,6 +237,8 @@ function clock(timestamp) {
 
 function resetDecoders() {
   resetRendering();
+  nativePlayback?.close();
+  nativePlayback = null;
   for (const sound of sounds) { try { sound.stop(); } catch {} }
   sounds.clear();
   if (video && video.state !== 'closed') video.close();
@@ -167,6 +260,25 @@ function idle(title = '') {
   $('stream-badge').classList.remove('active');
   $('stream-badge').innerHTML = '<span class="dot"></span> Standby';
 }
+
+function showPlaying(width, height) {
+  if ($('screen').classList.contains('playing') && $('picture-size').textContent === `${width} × ${height}`) return;
+  $('screen').classList.add('playing');
+  $('waiting').hidden = true;
+  $('stream-badge').classList.add('active');
+  $('stream-badge').innerHTML = '<span class="dot"></span> Live';
+  $('picture-size').textContent = `${width} × ${height}`;
+  $('playback-status').textContent = 'Playing';
+}
+
+nativeVideo.addEventListener('playing', () => {
+  if (nativePlayback) showPlaying(nativeVideo.videoWidth, nativeVideo.videoHeight);
+});
+nativeVideo.addEventListener('error', () => {
+  if (!nativePlayback || !nativeVideo.error) return;
+  stop();
+  showError(new Error('Browser could not play this stream'));
+});
 
 function stop() {
   generation++;
@@ -200,10 +312,11 @@ async function configureVideo(record, current, hardwareAcceleration, decoderErro
         frame.close();
         return;
       }
-      const target = clock(frame.timestamp);
-      const delay = target * 1000 - performance.now();
+      const target = clock(frame.timestamp) * 1000;
+      const delay = target - performance.now();
       if (delay > MAX_RENDER_DELAY_MS) {
         frame.close();
+        recordRenderDrop();
         return;
       }
       // Limit retained GPU/decoder surfaces even if output arrives in bursts.
@@ -212,21 +325,23 @@ async function configureVideo(record, current, hardwareAcceleration, decoderErro
         clearTimeout(oldTimer);
         timers.delete(oldTimer);
         oldFrame.close();
+        recordRenderDrop();
       }
       const wait = Math.max(0, delay);
-      const timer = setTimeout(() => {
+      const timer = setTimeout(function renderFrame() {
         timers.delete(timer);
+        if (current === generation && canReducePlaybackRate() && performance.now() - target > 2000 / SAFE_FPS) {
+          frame.close();
+          recordRenderDrop();
+          return;
+        }
         if (current === generation) {
           if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
             canvas.width = frame.displayWidth;
             canvas.height = frame.displayHeight;
           }
           context.drawImage(frame, 0, 0, canvas.width, canvas.height);
-          $('screen').classList.add('playing');
-          $('waiting').hidden = true;
-          $('stream-badge').classList.add('active');
-          $('stream-badge').innerHTML = '<span class="dot"></span> Live';
-          $('picture-size').textContent = `${canvas.width} × ${canvas.height}`;
+          showPlaying(canvas.width, canvas.height);
           const now = performance.now();
           if (!fpsStart) fpsStart = now;
           fpsFrames++;
@@ -310,22 +425,35 @@ async function watch({ retrying = false, hardwareAcceleration = 'no-preference' 
   if (current !== generation) return;
   opening = false;
   if (!authorized) return;
-  if (!window.isSecureContext || !window.VideoDecoder || !window.AudioDecoder) {
-    showError(new Error('Secure connection and browser video/audio decoding required'));
+  if (!window.isSecureContext) {
+    showError(new Error('A trusted HTTPS connection is required'));
+    return;
+  }
+  if (useNativePlayback && !window.MediaSource) {
+    const hint = /Android/i.test(navigator.userAgent) ? ' Try Chrome for Android.' : '';
+    showError(new Error(`WebCodecs decoding unavailable.${hint}`));
     return;
   }
   $('error').hidden = true;
   $('watch').disabled = true;
   opening = true;
+  if (!retrying) {
+    safePlayback = false;
+    dropCount = dropWindowStart = 0;
+    updatePlaybackRate();
+    if (!useNativePlayback) updateDisplayRate();
+  }
   try {
-    if (!audioContext) {
+    if (!useNativePlayback && !audioContext) {
       audioContext = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
       volumeGain = audioContext.createGain();
       volumeGain.connect(audioContext.destination);
       volumeGain.gain.value = muted ? 0 : volume;
     }
-    audioContext.resume().catch(error => { if (!muted) showError(error); });
-    const initialized = await MediaCore.create();
+    if (!useNativePlayback) audioContext.resume().catch(error => { if (!muted) showError(error); });
+    const [initialized, nativeModule] = await Promise.all([
+      MediaCore.create(), useNativePlayback ? import('/native-playback.js') : null,
+    ]);
     if (current !== generation) return;
     core = initialized;
     opening = false;
@@ -393,13 +521,33 @@ async function watch({ retrying = false, hardwareAcceleration = 'no-preference' 
           } else if (info.type === 'source') {
             source = info;
             clipEpoch++;
-            configureAudio(current, recover);
+            if (!useNativePlayback) configureAudio(current, recover);
             idle('Waiting for video');
           }
           return;
         }
         const record = core.process(event.data);
-        if (record.kind === 1) {
+        if (nativeModule) {
+          if (record.kind === 1 && nativePlayback?.revision !== record.revision) {
+            if (!record.key) return;
+            nativePlayback?.close();
+            idle('Waiting for video');
+            nativePlayback = new nativeModule.NativePlayback(nativeVideo, source, record, requestKeyframe);
+          }
+          const playback = nativePlayback;
+          if (await playback?.append(record) && nativePlayback === playback) {
+            nativeVideo.play().catch(error => {
+              if (nativePlayback !== playback || error.name === 'AbortError') return;
+              if (error.name === 'NotAllowedError' && !muted) {
+                muted = true;
+                updateVolume();
+                nativeVideo.play().catch(retryError => {
+                  if (nativePlayback === playback && retryError.name !== 'AbortError') showError(retryError);
+                });
+              } else showError(error);
+            });
+          }
+        } else if (record.kind === 1) {
           try {
             await configureVideo(record, current, hardwareAcceleration, decoderError);
             if (current !== generation) return;
@@ -415,7 +563,7 @@ async function watch({ retrying = false, hardwareAcceleration = 'no-preference' 
           audio.decode(new EncodedAudioChunk({ type: 'key', timestamp: record.timestamp,
                                               duration: record.duration, data: record.data }));
         }
-        clips.append(record, source, clipEpoch);
+        if (current === generation) clips.append(record, source, clipEpoch);
       }).catch(error => { if (current === generation) { stop(); showError(error); } })
         .finally(() => { queuedPackets--; queuedBytes -= bytes; });
     };
@@ -444,7 +592,7 @@ $('sound').addEventListener('click', () => {
   muted = !muted;
   if (!muted && volume === 0) volume = previousVolume;
   updateVolume();
-  if (!muted) audioContext?.resume().catch(showError);
+  if (!muted) resumeSound();
 });
 $('volume').addEventListener('input', event => {
   volume = Number(event.target.value) / 100;
@@ -452,7 +600,7 @@ $('volume').addEventListener('input', event => {
   if (volume > 0) previousVolume = volume;
   localStorage.setItem('gameroom.volume', String(volume));
   updateVolume();
-  if (!muted) audioContext?.resume().catch(showError);
+  if (!muted) resumeSound();
 });
 const screen = $('screen');
 const fullscreen = $('fullscreen');
@@ -462,12 +610,14 @@ function toggleDisclosure(button) {
 }
 stageControls.addEventListener('click', () => toggleDisclosure(stageControls));
 settingsToggle.addEventListener('click', () => toggleDisclosure(settingsToggle));
-canvas.addEventListener('click', () => {
+function toggleControlsFromPicture() {
   if (stageControls.getClientRects().length) {
     stageControls.focus({ preventScroll: true });
     toggleDisclosure(stageControls);
   }
-});
+}
+canvas.addEventListener('click', toggleControlsFromPicture);
+nativeVideo.addEventListener('click', toggleControlsFromPicture);
 $('player-stage').addEventListener('keydown', event => {
   if (event.key === 'Escape' && stageControls.getClientRects().length &&
       stageControls.getAttribute('aria-expanded') === 'true') {
@@ -479,12 +629,18 @@ fullscreen.hidden = !document.fullscreenEnabled || !screen.requestFullscreen;
 fullscreen.addEventListener('click', () => {
   (document.fullscreenElement ? document.exitFullscreen() : screen.requestFullscreen()).catch(showError);
 });
-$('playback-fps').value = String(playbackFps);
+$('playback-fps').value = playbackPreference;
+$('playback-fps').disabled = useNativePlayback;
 $('playback-fps').addEventListener('change', event => {
-  const selected = Number(event.target.value);
-  playbackFps = [0, 30, 60, 120].includes(selected) ? selected : 0;
-  localStorage.setItem('gameroom.playbackFps', String(playbackFps));
-  resetRendering();
+  if (!playbackOptions.includes(event.target.value)) return;
+  playbackPreference = event.target.value;
+  safePlayback = false;
+  dropCount = dropWindowStart = 0;
+  localStorage.setItem('gameroom.playbackFps', playbackPreference);
+  updatePlaybackRate();
+  if (socket) updateDisplayRate();
 });
+document.addEventListener('visibilitychange', () => { if (socket && !useNativePlayback) updateDisplayRate(); });
+updatePlaybackRate();
 window.addEventListener('pagehide', stop);
 updateVolume();

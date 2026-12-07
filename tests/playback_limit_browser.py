@@ -64,12 +64,12 @@ window.WebSocket = class extends NativeWebSocket {
 """
 
 
-async def publish(uri, certificate, token='fps-browser-test'):
+async def publish(uri, certificate, token='fps-browser-test', fps=60):
     tls = ssl.create_default_context(cafile=str(certificate))
     async with connect(uri, ssl=tls, proxy=None, compression=None,
                        additional_headers={'Authorization': f'Bearer {token}'}) as socket:
-        await socket.send(source_info('Playback limit validation', 320, 180, 60))
-        async for record in demo_packets(320, 180, 60):
+        await socket.send(source_info('Playback limit validation', 320, 180, fps))
+        async for record in demo_packets(320, 180, fps):
             await socket.send(record)
 
 
@@ -83,6 +83,61 @@ async def measure(pages, seconds=3):
     after = await asyncio.gather(*(snapshot(page) for page in pages))
     return [{key: end[key] - start[key] for key in ('inputs', 'outputs', 'draws', 'audio')}
             for start, end in zip(before, after)]
+
+
+async def check_auto_rate(browser, watch_url):
+    from tests.viewer_fixture import unlock
+
+    report = {}
+    cases = (
+        ('desktop_unknown', False, [7, 23], 120),
+        ('desktop_90hz', False, [1000 / 90], 90),
+        ('mobile_unknown', True, [7, 23], 60),
+        ('mobile_120hz', True, [1000 / 120], 120),
+    )
+    for label, mobile, intervals, expected in cases:
+        context = await browser.new_context(ignore_https_errors=True, is_mobile=mobile, has_touch=mobile)
+        try:
+            await context.add_init_script(INSTRUMENT)
+            await context.add_init_script(f"""(() => {{
+              const intervals = {json.dumps(intervals)};
+              const schedule = window.setTimeout.bind(window);
+              let time = 0, index = 0;
+              window.requestAnimationFrame = callback => schedule(() => {{
+                time += intervals[index++ % intervals.length];
+                callback(time);
+              }}, 4);
+              window.cancelAnimationFrame = id => clearTimeout(id);
+              window.setTimeout = (callback, delay, ...args) => {{
+                if (callback.name === 'renderFrame' && window.__lateRenderFrames > 0) {{
+                  window.__lateRenderFrames--;
+                  delay += 80;
+                }}
+                return schedule(callback, delay, ...args);
+              }};
+            }})()""")
+            page = await context.new_page()
+            await page.goto(watch_url, wait_until='networkidle')
+            await unlock(page)
+            assert await page.locator('#playback-fps').input_value() == 'auto'
+            await page.locator('#watch').click()
+            await page.locator('#screen.playing').wait_for()
+            await asyncio.sleep(0.5)
+            measured, = await measure([page], 1.5)
+            report[label] = measured
+            assert abs(measured['draws'] / 1.5 - expected) < 12, (label, measured)
+            assert measured['inputs'] > 140 and measured['audio'] > 110, (label, measured)
+            if label == 'desktop_unknown':
+                await page.evaluate('window.__autoSocket = window.__fpsSocket; window.__lateRenderFrames = 8')
+                await asyncio.sleep(0.5)
+                fallback, = await measure([page], 1.5)
+                report['fallback'] = fallback
+                assert 52 < fallback['draws'] / 1.5 < 68, fallback
+                assert fallback['inputs'] > 140 and fallback['audio'] > 110, fallback
+                assert await page.evaluate('window.__fpsSocket === window.__autoSocket')
+        finally:
+            await context.close()
+    return report
 
 
 async def measure_tone(page):
@@ -173,7 +228,7 @@ async def main():
                 """, timeout=10000)
                 assert await pages[1].locator('#screen').evaluate("screen => screen.classList.contains('playing')")
                 # Another browser context keeps its own preference.
-                assert await pages[1].locator('#playback-fps').input_value() == '0'
+                assert await pages[1].locator('#playback-fps').input_value() == 'auto'
                 await pages[0].locator('#playback-fps').select_option('30')
                 await pages[0].reload(wait_until='networkidle')
                 assert await pages[0].locator('#playback-fps').input_value() == '30'
@@ -199,10 +254,25 @@ async def main():
                 await pages[0].evaluate('window.__fpsSocket.onclose({code: 1013})')
                 assert await pages[0].locator('#error').text_content() == 'Connection stalled'
                 assert not errors, errors
+                high_room, high_token = await create_room(server, f'https://localhost:{port}')
+                high_publisher = asyncio.create_task(publish(f'wss://localhost:{port}/ingest/{high_room["id"]}',
+                                                             directory / 'tls/localhost.crt', high_token, fps=120))
+                try:
+                    async with asyncio.timeout(10):
+                        while high_room['broadcast'].info is None:
+                            if high_publisher.done():
+                                high_publisher.result()
+                            await asyncio.sleep(0.01)
+                    automatic = await check_auto_rate(browser, high_room['watch_url'])
+                finally:
+                    high_publisher.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await high_publisher
                 result = {'source_fps': 60, 'limited_30': limited, 'source': full, 'live_440_hz_tone': tone,
                           'switched_to_source': unlimited, 'independent_viewers': True,
                           'recovered_after_stall': recovered, 'decoder_backlog_rejoined': True, 'laggard_reconnect_message': True,
-                          'preference_persists': True, 'decoded_frames_released': True, 'page_errors': errors}
+                          'preference_persists': True, 'decoded_frames_released': True, 'auto_playback': automatic,
+                          'page_errors': errors}
                 (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
                 print(json.dumps(result, indent=2), flush=True)
                 await browser.close()

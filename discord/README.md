@@ -1,6 +1,6 @@
 # Gameroom Discord bot
 
-A separately maintained Python 3.14 package bundled in the Gameroom server image. Set `DISCORD_ENABLED=true` on the server to enable it. `/stream` starts the caller’s linked presenter using its current settings and posts **Watch stream** when video arrives. `/stopstream` ends the stream and revokes viewing access.
+A separately maintained Python 3.14 package bundled in the Gameroom server image. Set `DISCORD_ENABLED=true` on the server to enable it. `/stream` starts the caller’s linked presenter using its current settings and posts **Watch stream** when video arrives. `/stopstream` stops capture and keeps the viewing room open until the presenter disconnects.
 
 This integration uses Discord’s HTTP interactions endpoint. It verifies Ed25519 signatures against the exact request body and rejects stale requests. The server checks relay ownership and the client’s Allow Discord setting through the same control service in both deployment modes. The standalone bot service token has no role in viewer URLs.
 
@@ -99,6 +99,9 @@ where `/stream` was requested. `/linkrelay` supports presenters enrolled
 manually through the admin page.
 Click **Watch stream** to receive a private **Open player** link with your
 Discord name attached. The link can be redeemed once within five minutes.
+**Watch stream** is disabled in the private reply. Repeated clicks on the
+channel button return the same pending link or report that you are already
+watching.
 The presenter's generic invite asks for the stream password and a nickname.
 
 When a stream ends, the bot deletes its watch message. Configure
@@ -190,11 +193,11 @@ Requests use `Authorization: Bearer BOT_CONTROL_TOKEN`:
 | Endpoint | Body / query | Result |
 | --- | --- | --- |
 | `POST /api/discord/link` | `{user_id, code}` | Links the caller to the code’s relay |
-| `POST /api/discord/stream` | `{user_id,guild_id?,username?}` | `202 {room_id,status}` for a connected presenter |
+| `POST /api/discord/stream` | `{user_id,guild_id?,username?}` | `202 {room_id,status,capture_epoch}` for a connected presenter |
 | `POST /api/discord/enrollment-status` | `{user_id,guild_id,enrollment_id}` | Connection and live stream status for the invitation's presenter |
-| `POST /api/discord/watch` | `{room_id,user_id,guild_id,channel_id,nickname}` | `{watch_url}` for the viewer who pressed the button |
-| `GET /api/rooms/<room_id>` | `?user_id=...` | `{room_id,status,error?}` |
-| `POST /api/discord/stop` | `{user_id}` | Stops the caller’s relay |
+| `POST /api/discord/watch` | `{room_id,user_id,guild_id,channel_id,nickname,capture_epoch?}` | `{watch_url}` or `{status:"already_watching"}` |
+| `GET /api/rooms/<room_id>` | `?user_id=...` | `{room_id,status,capture_epoch,error?}` |
+| `POST /api/discord/stop` | `{user_id}` | Stops capture in the caller’s room |
 
 The server uses the connected presenter's current capture settings. Failures use
 `{error,message}`. For an already linked presenter, the bot waits up to 60
