@@ -1,6 +1,8 @@
 The HTTPS server serves the player, authenticated control API, and binary media
 WebSockets on port 18443. Compressed media still passes through the existing
-Wasmtime validator and browser WASM/WebCodecs player.
+Wasmtime validator and browser WASM parser. The viewer's browser decodes the
+presenter's stream through WebCodecs or Media Source Extensions.
+[Browser and codec compatibility](../README.md#browser-and-codec-compatibility)
 
 Administrator and presenter tokens
 ----------------------------------
@@ -75,8 +77,9 @@ browser fragment; WebSocket authentication offers the protocols `gameroom`
 and `token.<secret>`, and the server selects only `gameroom`. The previous
 `screenroom` protocol name remains a compatibility alias for existing players.
 HTMX status polling
-uses a bearer header. Viewer sockets accept no application messages. Stopping a
-stream or disconnecting its relay revokes the link and closes its viewers.
+uses a bearer header. Viewer sockets accept no application messages. Stopping
+capture keeps the room, its link, and its viewer connections. Disconnecting the
+presenter closes the room.
 
 The canonical cross-project contract is [PROTOCOL.md](../PROTOCOL.md). This
 directory contains the implementation; run project commands from its parent.

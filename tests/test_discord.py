@@ -590,6 +590,53 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         async with self.http.get(self.url + f"/status/{room_id}") as response:
             self.assertEqual(response.status, 200, "The existing Discord browser grant should survive capture stop")
 
+    async def test_presenter_disconnect_removes_only_its_discord_session_messages(self):
+        device, control = await self.relay()
+        self.bot.bot_token = "fixture-discord-token"
+        first_call = len(self.transport.calls)
+        with patch("gameroom_discord_bot.app.ANNOUNCEMENT_POLL_SECONDS", 0.02):
+            await self.interaction({"name": "stream"}, guild_id="987654321")
+            room_id = (await self.message(control, "command"))["room_id"]
+            status_url = self.url + "/api/discord/room-status"
+            async with self.http.post(status_url, json={"room_id": room_id}) as response:
+                self.assertEqual(response.status, 401)
+            publisher = await connect(self.ws_url + "/ingest/" + room_id, ssl=self.tls, proxy=None,
+                                      additional_headers={"Authorization": f'Bearer {device["device_token"]}'})
+            self.clients.append(publisher)
+            await publisher.send(source_info("Discord cleanup", 320, 180, 30))
+            await publisher.send(packet(1, self.video[0], 0, 33333, key=True))
+            await asyncio.wait_for(self.bot.idle(), 5)
+            announcement_url, announcement = next((url, body) for method, url, body
+                                                     in self.transport.calls[first_call:] if method == "POST")
+            button = announcement["components"][0]["components"][0]
+            for user in ("200", "201"):
+                await self.interaction({"custom_id": button["custom_id"]}, owner=user, interaction_type=3, guild_id="987654321")
+            await asyncio.wait_for(self.bot.idle(), 5)
+            private = {url for method, url, _ in self.transport.calls[first_call:] if method == "PATCH"}
+            self.assertEqual(len(private), 3)
+            self.assertEqual(len(self.bot.reply_watchers), 1)
+
+            # Staying signed in after capture stop keeps the private replies.
+            await self.interaction({"name": "stopstream"})
+            private.add(f"https://discord.com/api/v10/webhooks/123456789/test-interaction-{self.sequence}/messages/@original")
+            await asyncio.wait_for(self.bot.idle(), 5)
+            await asyncio.wait_for(asyncio.gather(*self.bot.announcements), 5)
+            self.assertEqual({url for method, url, _ in self.transport.calls if method == "DELETE"},
+                             {announcement_url + "/777"})
+            self.assertEqual(self.hub.rooms[room_id]["status"], "offline")
+            self.assertEqual(set(self.bot.room_replies[room_id]), private)
+
+            await control.close()
+            await asyncio.wait_for(asyncio.gather(*self.bot.reply_watchers), 5)
+        deleted = {url for method, url, _ in self.transport.calls if method == "DELETE"}
+        self.assertEqual(deleted, private | {announcement_url + "/777"})
+        self.assertNotIn(room_id, self.bot.room_replies)
+        self.assertNotIn(room_id, self.hub.rooms)
+        async with self.http.post(status_url, json={"room_id": room_id},
+                                  headers={"Authorization": f"Bearer {self.hub.bot_token}"}) as response:
+            self.assertEqual(response.status, 404)
+            self.assertEqual((await response.json())["error"], "room_not_found")
+
     async def test_relay_can_disable_discord_start(self):
         await self.relay(allow=False)
         await self.interaction({"name": "stream"})

@@ -39,8 +39,9 @@ generic invite link asks viewers for the password and a nickname. The server
 stores a salted scrypt hash, and a successful password check grants a
 room-scoped, Secure, HttpOnly cookie for
 12 hours. Changing the password invalidates existing grants and closes current
-viewer sockets. Stopping a stream or disconnecting its presenter revokes its
-links and grants. Password attempts are rate limited.
+viewer sockets. Stopping capture keeps the room and its link open. Disconnecting
+the presenter closes the room and revokes viewing access. Password attempts are
+rate limited.
 
 In Discord, **Watch stream** gives the viewer a private, one-use **Open player**
 link. Gameroom sets their Discord name and opens the player without a stream
@@ -67,6 +68,8 @@ local Playback FPS selector offers Auto (default), Source, 120, 60 and 30 fps.
 Auto estimates display cadence and caps high-rate playback at 60 fps if the
 renderer repeatedly drops frames. Frame limits apply after decoding. Incoming
 bandwidth, audio and source quality stay unchanged.
+`Target frame rate` in **Stream details** is the presenter's requested rate.
+The WebCodecs player's FPS readout measures rendered frames.
 
 Clipping starts off in each watch tab. Enable **Clipping**, choose a duration
 within **Buffered**, and select **Save clip** to download an MP4 with the source
@@ -77,6 +80,37 @@ can run longer than the requested duration. The rolling buffer lives in the
 browser's origin-private file system, is capped at up to 512 MiB per tab, and
 discards the oldest footage as it fills. **Browser storage** shows estimated
 site-wide usage and quota. Turning clipping off clears that tab's buffer.
+
+## Browser and codec compatibility
+
+**Use 8-bit H.264 for the broadest compatibility.** Gameroom streams Opus audio
+with H.264, AV1, or HEVC video. Every viewer receives the codec that capture
+produces. Local capture can fall back to H.264 when the requested encoder
+cannot start. Support depends on the viewer's browser, OS, and decoder,
+including the stream's profile, bit depth, resolution, and FPS. [MDN video codec guide](https://developer.mozilla.org/en-US/docs/Web/Media/Guides/Formats/Video_codecs)
+
+| Viewer browser | Playback path | H.264 (AVC) | AV1 | HEVC (H.265) |
+| --- | --- | --- | --- | --- |
+| Chrome and Edge on desktop | WebCodecs | Broad support | Broad support in current versions | Depends on the browser build, OS, and decoder |
+| Chrome on Android | WebCodecs | Broad support | Device and performance dependent | Requires a compatible device decoder |
+| Firefox on desktop | WebCodecs | Uses the system decoder | Broad support in current versions | WebCodecs support varies by system |
+| Firefox on Android | Fragmented MP4 with Media Source Extensions (MSE), from Gameroom `0.1.15` | Best first choice | Requires native AV1 playback in fragmented MP4 | Requires hardware HEVC decoding and fragmented MP4 support |
+| Safari 26 and later | WebCodecs | Broad support | Requires AV1-capable Apple hardware | Depends on the device and OS decoder |
+
+Desktop Firefox exposes the WebCodecs video and audio decoders. Firefox on
+Android uses the MSE path while Mozilla's WebCodecs support for Android is
+pending. Safari gained WebCodecs audio decoding in version 26. [Mozilla’s Android WebCodecs tracker](https://bugzilla.mozilla.org/show_bug.cgi?id=1934008) [MDN AudioDecoder compatibility](https://developer.mozilla.org/en-US/docs/Web/API/AudioDecoder#browser_compatibility)
+
+Gameroom selects MSE when WebCodecs video or audio decoding is unavailable.
+When both APIs are present, the stream codec must pass the WebCodecs check.
+For example, on Linux, Firefox 159 reported HEVC Main support through MSE and
+rejected the same configuration through WebCodecs. Chromium 156 rejected that
+configuration through both APIs. These checks report browser capabilities for
+that configuration.
+
+The `0.1.15` playback tests verified H.264 and Opus through MSE in desktop
+Firefox and Chromium with WebCodecs disabled. Physical Android testing is
+pending. With MSE, the browser manages playback cadence and buffering.
 
 ## Player appearance
 

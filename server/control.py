@@ -455,6 +455,11 @@ class ControlHub:
             return self.room_state(room, discord=True)
         if not isinstance(body, dict):
             raise ApiError(400, "invalid_json", "Expected a JSON object")
+        if path == "/api/discord/room-status":
+            room_id = body.get("room_id")
+            if not isinstance(room_id, str):
+                raise ApiError(400, "invalid_room", "Expected a room ID")
+            return {"status": self.room(room_id)["status"]}
         if path == "/api/discord/watch":
             from .viewers import ViewerAccess, viewer_name
 
@@ -497,6 +502,8 @@ class ControlHub:
                 if not invitation.get("used_at"):
                     self.revoke_enrollment(identifier)
                 return {"connected": True, **self.room_state(room, discord=True)}
+            if room:
+                return {"connected": True, "room_id": room["id"]}
             return {"connected": True}
         if path == "/api/discord/link":
             code, user_id = body.get("code", ""), body.get("user_id")

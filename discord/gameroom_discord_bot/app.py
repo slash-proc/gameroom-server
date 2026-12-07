@@ -34,6 +34,7 @@ class GameroomBot:
         self.bot_token = bot_token
         self.recent, self.jobs = {}, set()
         self.announcements = set()
+        self.room_replies, self.reply_watchers = {}, set()
         self.enrolling = {}
         self.start_locks = WeakValueDictionary()
 
@@ -58,14 +59,23 @@ class GameroomBot:
         token = quote(str(interaction.get("token", "")), safe="")
         return f"{DISCORD_API}/webhooks/{self.application_id}/{token}"
 
-    async def discord(self, interaction, data, *, followup=False):
+    async def discord(self, interaction, data, *, followup=False, room_id=None):
         base = self.interaction_webhook(interaction)
         url = base + ("?wait=true" if followup else "/messages/@original")
         response = await self.transport.request("POST" if followup else "PATCH", url,
             headers={"Content-Type": "application/json"}, body={**data, "allowed_mentions": {"parse": []}})
         if not 200 <= response.status < 300:
             raise RuntimeError(f"Discord response failed ({response.status})")
+        if room_id and not followup:
+            self.track_room_reply(room_id, interaction)
         return response.body
+
+    async def report_error(self, interaction, error, room_id=None):
+        if isinstance(error, ApiError) and error.status == 404 and error.body.get("error") == "room_not_found":
+            await self.delete_message(self.interaction_webhook(interaction) + "/messages/@original")
+            return
+        await self.discord(interaction, {"content": f"Could not complete the request: {str(error)[:1000]}",
+                                         "embeds": [], "components": []}, room_id=room_id)
 
     def background(self, interaction, operation):
         async def run():
@@ -74,7 +84,7 @@ class GameroomBot:
                 await operation()
             except Exception as error:
                 try:
-                    await self.discord(interaction, {"content": f"Could not complete the request: {str(error)[:1000]}", "embeds": [], "components": []})
+                    await self.report_error(interaction, error)
                 except Exception:
                     LOG.error("Unable to deliver the interaction result.")
         job = asyncio.create_task(run())
@@ -90,28 +100,74 @@ class GameroomBot:
             self.jobs.difference_update(jobs)
 
     async def close(self):
-        jobs = (*self.jobs, *self.announcements)
+        jobs = (*self.jobs, *self.announcements, *self.reply_watchers)
         for job in jobs:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
         self.jobs.difference_update(jobs)
         self.announcements.difference_update(jobs)
+        self.reply_watchers.difference_update(jobs)
+        self.room_replies.clear()
 
-    async def delete_announcement(self, url, headers):
+    async def delete_message(self, url, headers=None):
         for attempt in range(3):
             try:
                 response = await self.transport.request("DELETE", url, headers=headers)
                 if response.status in (204, 404):
                     return
                 if response.status != 429 and response.status < 500:
-                    LOG.warning("Could not delete the Discord watch message. HTTP %d", response.status)
+                    LOG.warning("Could not delete the Discord session message. HTTP %d", response.status)
                     return
                 delay = response.body.get("retry_after", 1) if isinstance(response.body, dict) else 1
             except RuntimeError:
                 delay = 1
             if attempt < 2:
                 await asyncio.sleep(min(5, max(0.25, delay)) if isinstance(delay, (int, float)) else 1)
-        LOG.warning("Could not delete the Discord watch message after retrying")
+        LOG.warning("Could not delete the Discord session message after retrying")
+
+    def track_room_reply(self, room_id, interaction):
+        expires_at = self.recent.get(interaction.get("id"), self.now() + 900)
+        if expires_at <= self.now():
+            return
+        if room_id not in self.room_replies:
+            replies = self.room_replies[room_id] = {}
+            task = asyncio.create_task(self.watch_room_replies(room_id, replies))
+            self.reply_watchers.add(task)
+            task.add_done_callback(self.reply_watchers.discard)
+        self.room_replies[room_id][self.interaction_webhook(interaction) + "/messages/@original"] = expires_at
+
+    async def watch_room_replies(self, room_id, replies):
+        try:
+            while True:
+                await asyncio.sleep(ANNOUNCEMENT_POLL_SECONDS)
+                now = self.now()
+                for url, expiry in tuple(replies.items()):
+                    if expiry <= now:
+                        del replies[url]
+                if not replies:
+                    return
+                try:
+                    await self.api("/api/discord/room-status", {"room_id": room_id})
+                except ApiError as error:
+                    if error.status == 404 and error.body.get("error") == "room_not_found":
+                        break
+                    if error.status not in (408, 429) and error.status < 500:
+                        LOG.warning("Could not check the Discord session's room. HTTP %d", error.status)
+                        return
+                except RuntimeError:
+                    continue
+        except asyncio.CancelledError:
+            # The embedded server closes all its rooms on shutdown.
+            if self.api_handler is None:
+                raise
+        finally:
+            self.room_replies.pop(room_id, None)
+
+        # Detach the list before deleting. Any reply delivered during cleanup
+        # gets a new watcher and will observe the same closed room.
+        for url, expiry in replies.items():
+            if expiry > self.now():
+                await self.delete_message(url)
 
     async def watch_announcement(self, room_path, url, headers, expires_at, capture_epoch=None):
         try:
@@ -135,12 +191,12 @@ class GameroomBot:
             else:
                 LOG.info("Discord watch message cleanup expired. Set DISCORD_BOT_TOKEN for longer streams")
                 return
-            await self.delete_announcement(url, headers)
+            await self.delete_message(url, headers)
         except asyncio.CancelledError:
             if self.api_handler is None:
                 raise
             # Stopping the embedded server also ends its streams.
-            await self.delete_announcement(url, headers)
+            await self.delete_message(url, headers)
 
     @staticmethod
     def watch_context(interaction):
@@ -154,7 +210,7 @@ class GameroomBot:
         guild, channel = self.watch_context(interaction)
         # Complete the private response before sending a public follow-up.
         await self.discord(interaction, {"content": "Stream live. Use `/stopstream` to stop.",
-                                         "components": [], "embeds": []})
+                                         "components": [], "embeds": []}, room_id=room)
         watch_id = f"watch:{room}:{guild}:{channel}"
         if capture_epoch is not None:
             watch_id += f":{capture_epoch}"
@@ -205,7 +261,7 @@ class GameroomBot:
             if parsed.scheme != "https" or not parsed.hostname:
                 raise RuntimeError("The server returned a watch link without HTTPS.")
             buttons.append({"type": 2, "style": 5, "label": "Open player", "url": link})
-        await self.discord(interaction, {"content": content, "components": [{"type": 1, "components": buttons}]})
+        await self.discord(interaction, {"content": content, "components": [{"type": 1, "components": buttons}]}, room_id=room)
 
     async def start(self, interaction, owner, username=None):
         job = asyncio.current_task()
@@ -243,16 +299,26 @@ class GameroomBot:
                 await self.discord(interaction, {"content": instructions,
                                                  "components": [], "embeds": []})
                 connected = False
+                room = None
                 live = None
                 enrollment = {"user_id": owner, **guild, "enrollment_id": response["enrollment_id"]}
                 try:
                     async with asyncio.timeout(600):
                         for _ in range(600):
                             state = await self.api("/api/discord/enrollment-status", enrollment)
+                            if room is not None and state.get("room_id") != room:
+                                return
                             if state.get("status") == "live" and isinstance(state.get("room_id"), str):
                                 live = state
                                 break
+                            if connected and state.get("connected") is False:
+                                if room is None:
+                                    await self.delete_message(self.interaction_webhook(interaction) + "/messages/@original")
+                                return
                             connected = connected or state.get("connected") is True
+                            if room is None and isinstance(state.get("room_id"), str):
+                                room = state["room_id"]
+                                self.track_room_reply(room, interaction)
                             await self.pause(1)
                 except TimeoutError:
                     pass
@@ -262,7 +328,7 @@ class GameroomBot:
                     return
                 message = ("No video arrived. Run `/stream` to start from Discord."
                            if connected else "Enrollment timed out. Run `/stream` again for a new token.")
-                await self.discord(interaction, {"content": message})
+                await self.discord(interaction, {"content": message}, room_id=room)
             finally:
                 if self.enrolling.get(owner) is job:
                     self.enrolling.pop(owner)
@@ -286,7 +352,12 @@ class GameroomBot:
                     await self.pause(1)
         except TimeoutError:
             pass
-        raise RuntimeError("The relay has not produced video after 60 seconds. Check the client, then run /stream again.")
+        except (ApiError, RuntimeError) as error:
+            await self.report_error(interaction, error, room)
+            return
+        await self.report_error(interaction,
+                                RuntimeError("The relay has not produced video after 60 seconds. Check the client, then run /stream again."),
+                                room)
 
     @staticmethod
     def room_path(room, owner):
@@ -336,8 +407,8 @@ class GameroomBot:
                 self.background(interaction, link)
             elif data.get("name") == "stopstream":
                 async def stop():
-                    await self.api("/api/discord/stop", {"user_id": owner})
-                    await self.discord(interaction, {"content": "Stream stopped. Viewing link revoked."})
+                    result = await self.api("/api/discord/stop", {"user_id": owner})
+                    await self.discord(interaction, {"content": "Stream stopped."}, room_id=result.get("room_id"))
                 self.background(interaction, stop)
             else:
                 return ephemeral("Unknown command.")

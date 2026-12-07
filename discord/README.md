@@ -103,11 +103,14 @@ Discord name attached. The link can be redeemed once within five minutes.
 channel button return the same pending link or report that you are already
 watching.
 The presenter's generic invite asks for the stream password and a nickname.
+Both links use the same web player. See the [browser and codec compatibility table](../README.md#browser-and-codec-compatibility).
 
-When a stream ends, the bot deletes its watch message. Configure
-`DISCORD_BOT_TOKEN` and give the bot permission to post in the channel so it
-can delete its message after the interaction expires. Without channel access
-the bot can use the interaction webhook during Discord's 15-minute window.
+The bot deletes the public watch announcement when capture stops. When the
+presenter disconnects, it also deletes private stream confirmations and watch
+replies for that room while Discord's 15-minute interaction window is open.
+Configure `DISCORD_BOT_TOKEN` and give the bot permission to post in the channel
+to allow public announcement cleanup after that window.
+[Discord interaction documentation](https://docs.discord.com/developers/interactions/receiving-and-responding#followup-messages)
 
 Run the package checks with the existing Compose tooling service:
 
@@ -196,6 +199,7 @@ Requests use `Authorization: Bearer BOT_CONTROL_TOKEN`:
 | `POST /api/discord/stream` | `{user_id,guild_id?,username?}` | `202 {room_id,status,capture_epoch}` for a connected presenter |
 | `POST /api/discord/enrollment-status` | `{user_id,guild_id,enrollment_id}` | Connection and live stream status for the invitation's presenter |
 | `POST /api/discord/watch` | `{room_id,user_id,guild_id,channel_id,nickname,capture_epoch?}` | `{watch_url}` or `{status:"already_watching"}` |
+| `POST /api/discord/room-status` | `{room_id}` | `{status}` for an open room or `404 room_not_found` once it closes |
 | `GET /api/rooms/<room_id>` | `?user_id=...` | `{room_id,status,capture_epoch,error?}` |
 | `POST /api/discord/stop` | `{user_id}` | Stops capture in the caller’s room |
 

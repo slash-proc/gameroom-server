@@ -161,6 +161,7 @@ The separate Discord bot authenticates with `BOT_CONTROL_TOKEN`:
 | `POST /api/discord/link` | `{user_id,code}` |
 | `POST /api/discord/stream` | `{user_id,guild_id?,username?}` |
 | `POST /api/discord/watch` | `{room_id,user_id,guild_id,channel_id,nickname,capture_epoch?}` for the verified viewer interaction |
+| `POST /api/discord/room-status` | `{room_id}` for Discord reply cleanup on room closure |
 | `GET /api/rooms/<room>` | `?user_id=<caller>` |
 | `POST /api/discord/stop` | `{user_id}` |
 

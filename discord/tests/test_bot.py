@@ -121,6 +121,24 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Run `/stream` again for a new token.", replies[1]["body"]["content"])
         self.assertNotIn("fixture-token", replies[1]["body"]["content"])
 
+    async def test_enrollment_reply_is_removed_if_presenter_disconnects_before_capture(self):
+        connections = iter((False, True, False))
+
+        def handler(call):
+            if call["url"].endswith("/api/discord/stream"):
+                return {"status": "enrollment_required", "server_url": "https://watch.test", "enrollment_id": "invitation-1",
+                        "enrollment_token": "fixture-token", "expires_at": 123456}
+            if call["url"].endswith("/api/discord/enrollment-status"):
+                return {"connected": next(connections)}
+            return Response(204, {}) if call["method"] == "DELETE" else {}
+
+        bot, calls = self.mock(handler)
+        await bot.handle(interaction())
+        await bot.idle()
+        replies = [call for call in calls if "discord.com" in call["url"]]
+        self.assertEqual([call["method"] for call in replies], ["PATCH", "DELETE"])
+        self.assertEqual(replies[0]["url"], replies[1]["url"])
+
     async def test_link_and_stop_use_verified_owner_and_old_controls_are_inactive(self):
         bot, calls = self.mock(lambda call: {})
         link = interaction("linkrelay")
@@ -153,7 +171,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         def replies(call):
             self.assertTrue(call["url"].startswith("https://discord.com/api/"), "No loopback HTTP request is needed for embedded controls")
             self.assertNotIn("Authorization", call["headers"])
-            return {}
+            return Response(204, {}) if call["method"] == "DELETE" else {}
 
         transport = MockTransport(replies)
         bot = GameroomBot("", "", "123", transport, api_handler=local_api)
