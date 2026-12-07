@@ -17,7 +17,7 @@ from gameroom_discord_bot.transport import Response
 
 def interaction(name="stream", identifier="1", user="42"):
     return {"id": identifier, "application_id": "123", "token": "test-interaction-token", "type": 2,
-            "member": {"user": {"id": user}}, "data": {"name": name}}
+            "channel_id": "1234", "member": {"user": {"id": user}}, "data": {"name": name}}
 
 
 class MockTransport:
@@ -48,7 +48,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 return {"room_id": "room-1", "status": "starting"}
             if "/api/rooms/" in call["url"]:
                 polls += 1
-                return {"status": "starting"} if polls == 1 else {"status": "live", "watch_url": "https://watch.test/r/room-1#token=viewer-secret"}
+                return {"status": "starting"} if polls == 1 else {"status": "live"}
             if "discord.com" in call["url"]:
                 self.assertEqual(polls, 2, "Stay quiet until the stream is live")
             return {}
@@ -61,7 +61,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         public = next(call for call in calls if "discord.com" in call["url"] and call["method"] == "POST")
         self.assertEqual(public["body"]["flags"], 0)
         self.assertEqual(public["body"]["components"], [{"type": 1, "components": [{
-            "type": 2, "style": 5, "label": "Watch stream", "url": "https://watch.test/r/room-1#token=viewer-secret"
+            "type": 2, "style": 1, "label": "Watch stream", "custom_id": "watch:room-1:0:1234"
         }]}])
         self.assertEqual(public["body"]["allowed_mentions"], {"parse": []})
         self.assertNotIn("Authorization", public["headers"], "Never send the service token to Discord")
@@ -74,7 +74,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             if "/api/discord/stream" in call["url"]:
                 return {"room_id": "room-1"}
             if "/api/rooms/" in call["url"]:
-                return {"status": "live", "watch_url": "https://watch.test/r/room-1#token=x"}
+                return {"status": "live"}
             return {}
         bot, calls = self.mock(handler)
         request = interaction()
@@ -139,7 +139,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             api_calls.append((path, body))
             if path == "/api/discord/stream":
                 return Response(202, {"room_id": "embedded-room", "status": "starting"})
-            return Response(200, {"status": "live", "watch_url": "https://watch.test/r/embedded-room#token=viewer"})
+            return Response(200, {"status": "live"})
 
         def replies(call):
             self.assertTrue(call["url"].startswith("https://discord.com/api/"), "No loopback HTTP request is needed for embedded controls")

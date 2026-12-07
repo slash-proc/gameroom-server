@@ -12,7 +12,8 @@ from websockets.exceptions import InvalidStatus
 
 from server.app import Broadcast
 from server.core import ROOT
-from tests.viewer_fixture import create_room, PASSWORD
+from tests.media import source_info
+from tests.viewer_fixture import create_room, discord_invite, PASSWORD
 
 
 class ViewerAccessTests(unittest.IsolatedAsyncioTestCase):
@@ -24,7 +25,7 @@ class ViewerAccessTests(unittest.IsolatedAsyncioTestCase):
         self.origin = f'https://localhost:{self.server.sockets[0].getsockname()[1]}'
         self.tls = ssl.create_default_context(cafile=str(Path(self.temporary.name) / "tls/localhost.crt"))
         self.http = ClientSession(connector=TCPConnector(ssl=self.tls))
-        self.room, _ = await create_room(self.server, self.origin)
+        self.room, self.ingest_token = await create_room(self.server, self.origin)
         self.token = self.link_token(self.room["watch_url"])
 
     async def asyncTearDown(self):
@@ -42,10 +43,19 @@ class ViewerAccessTests(unittest.IsolatedAsyncioTestCase):
         return await self.http.post(self.origin + f'/api/viewer/{room["id"]}',
                                     json={"password": password}, headers={"Authorization": f"Bearer {token or self.token}"})
 
-    async def watch(self, room=None, token=None, cookie="", origin=None):
+    async def watch(self, room=None, token=None, cookie="", origin=None, name_protocol=None):
+        protocols = ["gameroom"]
+        token = self.token if token is None else token
+        if token:
+            protocols.append(f"token.{token}")
+        if name_protocol:
+            protocols.append(name_protocol)
         return await connect(self.origin.replace("https:", "wss:") + f'/watch/{(room or self.room)["id"]}',
-                             ssl=self.tls, proxy=None, subprotocols=["gameroom", f"token.{token or self.token}"],
+                             ssl=self.tls, proxy=None, subprotocols=protocols,
                              additional_headers={"Cookie": cookie}, origin=origin)
+
+    async def redeem_discord_invite(self, code, room=None):
+        return await self.http.post(self.origin + f'/api/viewer/{(room or self.room)["id"]}/invite', json={"code": code})
 
     async def test_password_required_for_status_and_media_and_cookie_is_room_scoped(self):
         headers = {"Authorization": f"Bearer {self.token}"}
@@ -91,26 +101,31 @@ class ViewerAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(PASSWORD, stored)
         self.assertNotIn("replacement-password", stored)
 
-    async def test_discord_token_bypasses_only_its_room_and_is_never_sent_to_relay(self):
-        self.room["status"] = "live"
-        regular = self.server.hub.room_state(self.room)
-        discord = self.server.hub.room_state(self.room, discord=True)
-        self.assertNotEqual(regular["watch_url"], discord["watch_url"])
-        token = self.link_token(discord["watch_url"])
-        async with await self.watch(token=token) as socket:
-            self.assertEqual(json.loads(await socket.recv())["type"], "offline")
+    async def test_discord_invite_redeems_once_and_its_name_and_access_are_room_scoped(self):
+        code = discord_invite(self.room, "Discord name")
         other, _ = await create_room(self.server, self.origin)
+        async with await self.redeem_discord_invite(code, other) as response:
+            self.assertEqual(response.status, 401)
+        async with await self.redeem_discord_invite(code) as response:
+            self.assertEqual(response.status, 204)
+            name, morsel = next(iter(response.cookies.items()))
+            cookie = f"{name}={morsel.value}"
+        async with await self.redeem_discord_invite(code) as response:
+            self.assertEqual(response.status, 401)
+        async with await self.watch(token="", cookie=cookie, name_protocol="name.Rm9yZ2Vk") as socket:
+            self.assertEqual(json.loads(await socket.recv())["type"], "offline")
+            self.assertEqual(self.room["broadcast"].viewer_names(), ["Discord name"])
         with self.assertRaises(InvalidStatus):
-            await self.watch(other, token)
+            await self.watch(other, "", cookie)
         device = self.server.hub.devices[self.room["device_id"]]
         await self.server.hub.viewer_password(device, "")
-        async with await self.watch(token=token) as socket:
+        async with await self.watch(token="", cookie=cookie) as socket:
             await socket.recv()
         async with await self.login() as response:
             self.assertEqual(response.status, 403)
         await self.server.hub.stop(device, send_command=False)
         with self.assertRaises(InvalidStatus):
-            await self.watch(token=token)
+            await self.watch(token="", cookie=cookie)
 
     async def test_rate_limit_health_and_legacy_viewer_cannot_bypass(self):
         for _ in range(10):
@@ -122,6 +137,33 @@ class ViewerAccessTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await response.json(), {"ok": True, "wasm": True})
         with self.assertRaises(InvalidStatus):
             await connect(self.origin.replace("https:", "wss:") + "/watch", ssl=self.tls, proxy=None)
+
+    async def test_clip_keyframe_requests_require_viewer_access_and_are_rate_limited(self):
+        target = self.origin + f'/api/viewer/{self.room["id"]}/keyframe'
+        regular = {"Authorization": f"Bearer {self.token}"}
+        async with self.http.post(target, headers=regular) as response:
+            self.assertEqual(response.status, 401)
+        async with self.http.get(target) as response:
+            self.assertEqual(response.status, 405)
+        async with await self.redeem_discord_invite(discord_invite(self.room)) as response:
+            self.assertEqual(response.status, 204)
+
+        channel = self.origin.replace("https:", "wss:") + f'/ingest/{self.room["id"]}'
+        async with connect(channel, ssl=self.tls, proxy=None,
+                           additional_headers={"Authorization": f"Bearer {self.ingest_token}"}) as publisher:
+            await publisher.send(source_info("Clip keyframe test", 640, 360, 30, "hevc"))
+            async with asyncio.timeout(3):
+                while self.room["broadcast"].info is None:
+                    await asyncio.sleep(.01)
+            async with await self.login() as response:
+                self.assertEqual(response.status, 200)
+            async with self.http.post(target, headers=regular) as response:
+                self.assertEqual(response.status, 204)
+            self.assertEqual(json.loads(await asyncio.wait_for(publisher.recv(), 1)), {"type": "request_idr"})
+            async with self.http.post(target) as response:
+                self.assertEqual(response.status, 204)
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(publisher.recv(), .1)
 
     async def test_enrollment_requires_generated_token(self):
         target = self.origin + "/api/devices"

@@ -44,7 +44,7 @@ quotaTestChannel.onmessage = () => {
 """
 
 
-async def check_file(path, codec, requested, include_audio):
+async def check_file(path, codec, requested, include_audio, *, max_extra=1.05):
     def probe():
         return json.loads(subprocess.check_output([
             "ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path),
@@ -61,7 +61,7 @@ async def check_file(path, codec, requested, include_audio):
     else:
         assert "audio" not in tracks, tracks
     duration = float(media["format"]["duration"])
-    assert requested <= duration < requested + 1.05, duration
+    assert requested <= duration < requested + max_extra, duration
     for seek in ([], ["-ss", "1.1"]):
         await asyncio.to_thread(subprocess.run, [
             "ffmpeg", "-v", "error", "-xerror", *seek, "-i", str(path), "-t", "1", "-f", "null", "-",
@@ -96,7 +96,14 @@ async def exercise(browser, url, password, codec, artifacts, include_audio):
         assert not await page.locator("#clip-toggle").is_checked()
         assert not await page.locator("#clip-details").is_visible()
         assert not any(url.endswith("/clip-worker.js") for url in requests), requests
-        await page.locator("#clip-toggle").check()
+        assert not any(url.endswith("/keyframe") for url in requests), requests
+        if codec == "hevc":
+            async with page.expect_request(lambda request: request.url.endswith("/keyframe"), timeout=5000) as keyframe:
+                await page.locator("#clip-toggle").check()
+            assert (await keyframe.value).method == "POST"
+            await page.wait_for_function("parseFloat(document.querySelector('#clip-buffered').textContent) > 0", timeout=5000)
+        else:
+            await page.locator("#clip-toggle").check()
         await page.wait_for_function(
             "Number(document.querySelector('#clip-length').max) >= 3", timeout=15000,
         )
@@ -165,7 +172,8 @@ async def exercise(browser, url, password, codec, artifacts, include_audio):
         assert not errors, errors
         if await page.evaluate("!!window.hevcTestDecoder"):
             print("hevc: Chromium lacks HEVC decoding. Verifying the downloaded file with FFmpeg.", flush=True)
-        return await check_file(path, codec, requested, include_audio)
+        # On-demand keyframes arrive after the two-second request interval.
+        return await check_file(path, codec, requested, include_audio, max_extra=2.15 if codec == "hevc" else 1.05)
     except Exception:
         await page.screenshot(path=str(artifacts / f"{name}-failure.png"))
         print(f"{name}: {await page.locator('#error').text_content()} / "
@@ -202,7 +210,8 @@ async def main(codecs):
                     loop = asyncio.get_running_loop()
                     live = loop.create_future()
                     publisher = asyncio.create_task(publish(origin, tls, device, codec, "test-clip-pass",
-                        None, directory, lambda link, password: live.set_result((link, password)), include_audio))
+                        None, directory, lambda link, password: live.set_result((link, password)), include_audio,
+                        keyframes_on_request=codec == "hevc"))
                     try:
                         done, _ = await asyncio.wait((live, publisher), timeout=30, return_when=asyncio.FIRST_COMPLETED)
                         if publisher in done:

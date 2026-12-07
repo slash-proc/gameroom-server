@@ -62,8 +62,9 @@ uses `Authorization: Bearer <BOT_CONTROL_TOKEN>` for these endpoints:
 | Endpoint | JSON request / behavior |
 | --- | --- |
 | `POST /api/discord/link` | `{user_id,code}` binds the caller to the relay |
-| `POST /api/discord/stream` | `{user_id,guild_id?}` starts only the caller's relay |
-| `GET /api/rooms/<room>?user_id=<caller>` | Returns stream state and the link when live |
+| `POST /api/discord/stream` | `{user_id,guild_id?,username?}` starts only the caller's relay |
+| `GET /api/rooms/<room>?user_id=<caller>` | Returns stream state |
+| `POST /api/discord/watch` | `{room_id,user_id,guild_id,channel_id,nickname}` issues a private viewer invite |
 | `POST /api/discord/stop` | `{user_id}` stops only the caller's relay |
 
 `/stream` uses the settings last sent by the connected presenter. The presenter

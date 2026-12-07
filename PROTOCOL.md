@@ -49,10 +49,17 @@ both the viewing token and this cookie. Grants expire after 12 hours and become
 invalid after a password change, room stop, disconnect, or server restart.
 Password changes also close existing viewers. Public HTTPS is required.
 
-Discord service API responses return a separate room-specific viewing token
-that bypasses the password. Device state messages always return the ordinary
-password-protected link. The bypass token is never sent to the presenter. A
-Discord link grants viewing to anyone holding it until the room ends.
+The generic link in device state opens the nickname and password flow. Direct
+viewers offer their self-chosen nickname as the optional WebSocket subprotocol
+`name.<base64url-utf8>`. The server shows `Guest` when the nickname is absent.
+
+Discord's public **Watch stream** button sends a signed interaction. The bot
+confirms the channel and issues a private **Open player** link using the
+viewer's server nickname, Discord display name, or username. The player redeems
+the `#invite` fragment at `POST /api/viewer/<room>/invite` with `{code}`. The
+code is room-scoped, expires after five minutes, and can be redeemed once. The
+resulting Secure, HttpOnly cookie permits room status and viewing without a
+password. The server supplies this viewer's name from the redeemed grant.
 
 ## Identity and controls
 
@@ -84,16 +91,18 @@ require `X-Gameroom-Admin: 1`; cross-origin requests are rejected.
 The admin token is only for the server owner. Bot service and viewing tokens do
 not authorize admin operations. Admin credentials never enter the presenter.
 
-`POST /api/discord/stream` accepts the verified interaction's `guild_id`. A caller
+`POST /api/discord/stream` accepts the verified interaction's `guild_id` and
+the presenter's Discord `username`. A caller
 without a ready presenter can enroll from a guild listed in
 `DISCORD_GUILD_IDS` and a configured `PUBLIC_URL`. The server falls back to
 `DISCORD_GUILD_ID` for single-guild setups. The response is
 `{status:"enrollment_required",enrollment_id,enrollment_token,expires_at,server_url,can_reconnect}`. The
 invitation is valid for ten minutes and is bound to the Discord caller; consuming
-it links the new device automatically. It requires no admin approval. The bot
+it links the new device automatically. For a Discord-managed name, the
+enrollment response adds `{name,name_locked:true}`. It requires no admin approval. The bot
 delivers it by editing an ephemeral response, never a public channel message.
 `POST /api/discord/enrollment-status` with `{user_id,guild_id,enrollment_id}`
-returns `{connected}` and adds `{room_id,status,watch_url}` when that
+returns `{connected}` and adds `{room_id,status}` when that
 invitation's presenter is live. When `can_reconnect` is true, the invitation
 also follows the existing linked presenter, and its unused token is revoked
 when that presenter goes live. The bot waits up to ten minutes while the
@@ -125,12 +134,26 @@ is `live` only after a valid video keyframe arrives; only then is its viewing
 link advertised. Applying new settings restarts capture in the same room and
 retains the viewing link and viewer connection.
 
+On the owning presenter's control socket, the server sends full roster
+snapshots as `{type:"viewers",room_id,viewers:["Nickname","Discord name"]}` after
+room state and as viewers join or leave. Each active connection contributes
+one entry, including when names are identical. The player displays this same
+roster through its authenticated room status refresh. Presenters clear their
+roster on stream stop or control disconnect.
+
+The initial `connected` frame includes `name` and `name_locked`. A linked
+presenter that starts from Discord can receive
+`{type:"presenter_name",name,name_locked:true}` when the server applies the
+verified username. A locked name replaces the local editor value and remains
+read-only.
+
 The separate Discord bot authenticates with `BOT_CONTROL_TOKEN`:
 
 | Request | JSON body / query |
 | --- | --- |
 | `POST /api/discord/link` | `{user_id,code}` |
-| `POST /api/discord/stream` | `{user_id,guild_id?}` |
+| `POST /api/discord/stream` | `{user_id,guild_id?,username?}` |
+| `POST /api/discord/watch` | `{room_id,user_id,guild_id,channel_id,nickname}` for the verified viewer interaction |
 | `GET /api/rooms/<room>` | `?user_id=<caller>` |
 | `POST /api/discord/stop` | `{user_id}` |
 
@@ -143,7 +166,8 @@ the embedded module checks guild command definitions on startup and updates
 the configured guilds that differ from the running version.
 Start uses the settings from the connected presenter's latest `hello` or local
 stream action and returns HTTP 202 with `{room_id,status}`. Room polling returns
-`{room_id,status,watch_url?,error?}`. Other failures use `{error,message}`.
+`{room_id,status,error?}`. The private watch endpoint returns `{watch_url}`.
+Other failures use `{error,message}`.
 
 ## Media records
 
@@ -160,7 +184,10 @@ changes. New viewers begin at a keyframe with the codec's in-band headers. The
 server requests a fresh keyframe from the publisher when a viewer joins. This is a
 server-to-publisher `{"type":"request_idr"}` control message; it cannot carry
 keyboard, mouse or gamepad input. The publisher signals its native client to
-request the frame. There is no periodic IDR request during normal playback.
+request the frame. When clip capture is enabled, the viewer can request a
+keyframe through an authenticated `POST /api/viewer/<room>/keyframe` so the
+clip buffer can start and stay seekable even if the encoder sends keyframes
+only on demand. The endpoint coalesces requests within one second per room.
 
 Each viewer has its own outgoing queue and sender task. The immutable media
 payload is shared between queues; it is not decoded or re-encoded per viewer.

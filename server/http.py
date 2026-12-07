@@ -14,7 +14,7 @@ from websockets.exceptions import ConnectionClosed
 from .app import MAX_PACKET
 from .certificates import ensure_certificate
 from .control import ControlHub, ApiError
-from .viewers import ViewerAccess
+from .viewers import ViewerAccess, nickname_from_protocol
 from .admin import Admin
 from .core import MediaCore
 from .proxy import ClientAddress
@@ -139,14 +139,28 @@ class HttpServer:
         if path.startswith("/api/admin/"):
             return await self.admin.handle(request)
         if path.startswith("/api/viewer/"):
-            room = self.hub.room(path[len("/api/viewer/"):])
-            role = self.hub.authenticate_viewer(room, self.hub.bearer(request))
+            room_id, separator, action = path[len("/api/viewer/"):].partition("/")
+            room = self.hub.room(room_id)
+            token = self.hub.bearer(request)
+            if separator:
+                if request.method != "POST":
+                    raise ApiError(405, "method_not_allowed", "Use POST")
+                if action == "keyframe":
+                    self.authorize_viewer(request, room, token)
+                    await room["broadcast"].request_keyframe(minimum_interval=1)
+                    return web.Response(status=204, headers={"Cache-Control": "no-store"})
+                if action == "invite":
+                    self.require_viewer_origin(request)
+                    body = await self.hub.body(request)
+                    response = web.Response(status=204, headers={"Cache-Control": "no-store"})
+                    self.viewer_access.redeem_discord_invite(response, room, body.get("code"))
+                    return response
+                raise ApiError(404, "not_found", "Not found")
+            if request.method == "GET" and not token and self.viewer_access.discord_identity(request, room):
+                return web.json_response({"authenticated": True}, headers={"Cache-Control": "no-store"})
+            self.hub.authenticate_viewer(room, token)
             if request.method == "POST":
-                # JSON plus same-origin requests prevent cross-site login.
-                origin = request.headers.get("Origin")
-                allowed_origins = {self.hub.public_url, f"{request.scheme}://{request.host}"}
-                if origin and origin not in allowed_origins:
-                    raise ApiError(403, "wrong_origin", "Use this server's player page")
+                self.require_viewer_origin(request)
                 body = await self.hub.body(request)
                 if not room.get("password_hash"):
                     raise ApiError(403, "stream_password_not_set", "The stream owner has not set a password")
@@ -159,7 +173,7 @@ class HttpServer:
                 return response
             if request.method != "GET":
                 raise ApiError(405, "method_not_allowed", "Use GET or POST")
-            return web.json_response({"authenticated": role == "discord" or self.viewer_access.authenticated(request, room),
+            return web.json_response({"authenticated": self.viewer_access.authenticated(request, room),
                                       "password_configured": bool(room.get("password_hash"))},
                                      headers={"Cache-Control": "no-store"})
         if path == "/discord/interactions" and self.discord is None:
@@ -183,12 +197,15 @@ class HttpServer:
                 if device["id"] != room["device_id"]:
                     raise ApiError(403, "wrong_relay", "This room belongs to another relay")
                 return await self.socket(request, room["broadcast"].ingest)
-            offered = request.headers.get("Sec-WebSocket-Protocol", "").split(",")
-            supplied = next((value.strip()[6:] for value in offered if value.strip().startswith("token.")), "")
-            self.authorize_viewer(request, room, supplied)
+            offered = [value.strip() for value in request.headers.get("Sec-WebSocket-Protocol", "").split(",")]
+            supplied = next((value[6:] for value in offered if value.startswith("token.")), "")
+            name = self.authorize_viewer(request, room, supplied)
+            if name is None:
+                name = nickname_from_protocol(offered)
             # Keep the previous application name as an alias for already-open
             # players. The token protocol is never selected or reflected.
-            return await self.socket(request, room["broadcast"].watch, protocols=("gameroom", "screenroom"))
+            return await self.socket(request, lambda connection: room["broadcast"].watch(connection, name),
+                                     protocols=("gameroom", "screenroom"))
         if path.startswith("/status/"):
             room = self.hub.room(path[len("/status/"):])
             self.authorize_viewer(request, room, self.hub.bearer(request))
@@ -217,15 +234,21 @@ class HttpServer:
             return web.json_response({"ok": True, "wasm": True}, headers={"Cache-Control": "no-store"})
         return self.static(path, request)
 
+    def require_viewer_origin(self, request):
+        origin = request.headers.get("Origin")
+        allowed_origins = {self.hub.public_url, f"{request.scheme}://{request.host}"}
+        if origin and origin not in allowed_origins:
+            raise ApiError(403, "wrong_origin", "Use this server's player page")
+
     def authorize_viewer(self, request, room, token):
-        role = self.hub.authenticate_viewer(room, token)
-        if role != "discord":
-            origin = request.headers.get("Origin")
-            allowed_origins = {self.hub.public_url, f"{request.scheme}://{request.host}"}
-            if origin and origin not in allowed_origins:
-                raise ApiError(403, "wrong_origin", "Use this server's player page")
-            if not self.viewer_access.authenticated(request, room):
-                raise ApiError(401, "stream_password_required", "Enter the stream password")
+        self.require_viewer_origin(request)
+        if not token:
+            identity = self.viewer_access.discord_identity(request, room)
+            if identity:
+                return identity["name"]
+        self.hub.authenticate_viewer(room, token)
+        if not self.viewer_access.authenticated(request, room):
+            raise ApiError(401, "stream_password_required", "Enter the stream password")
 
     def static(self, path, request):
         if request.method not in ("GET", "HEAD"):

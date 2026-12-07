@@ -66,6 +66,7 @@ def main():
         assert valid.status == 200, f'Authorized room status failed ({valid.status})'
         missing = context.request.get(status_url)
         assert missing.status == 401, f'Room status did not require a token ({missing.status})'
+        page.locator('#viewer-name').fill('Sunshine test viewer')
         page.locator('#watch').click()
         page.wait_for_function("document.getElementById('screen').classList.contains('playing') && document.getElementById('video').width === 3840 && document.getElementById('video').height === 2160", timeout=35000)
         assert sources, 'No authenticated room source announcement'

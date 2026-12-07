@@ -140,20 +140,25 @@ class GameroomBot:
             # Stopping the embedded server also ends its streams.
             await self.delete_announcement(url, headers)
 
-    async def post_live(self, interaction, link, room_path):
-        parsed = urlsplit(link)
-        if parsed.scheme != "https" or not parsed.hostname:
-            raise RuntimeError("The server returned a watch link without HTTPS.")
+    @staticmethod
+    def watch_context(interaction):
+        guild = interaction.get("guild_id") or "0"
+        channel = interaction.get("channel_id") or (interaction.get("channel") or {}).get("id")
+        if not all(isinstance(value, str) and re.fullmatch(r"[0-9]{1,20}", value) for value in (guild, channel)):
+            raise RuntimeError("Discord channel unavailable.")
+        return guild, channel
+
+    async def post_live(self, interaction, room, room_path):
+        guild, channel = self.watch_context(interaction)
         # Complete the private response before sending a public follow-up.
         await self.discord(interaction, {"content": "Stream live. Use `/stopstream` to stop.",
                                          "components": [], "embeds": []})
         announcement = {"content": "Stream live.", "flags": 0,
-            "components": [{"type": 1, "components": [{"type": 2, "style": 5,
-                                                      "label": "Watch stream", "url": link}]}]}
-        channel = interaction.get("channel_id")
+            "components": [{"type": 1, "components": [{"type": 2, "style": 1,
+                "label": "Watch stream", "custom_id": f"watch:{room}:{guild}:{channel}"}]}]}
         headers = None
         expires_at = None
-        if self.bot_token and interaction.get("guild_id") and isinstance(channel, str) and re.fullmatch(r"[0-9]+", channel):
+        if self.bot_token and guild != "0":
             url = f"{DISCORD_API}/channels/{channel}/messages"
             headers = {"Authorization": f"Bot {self.bot_token}",
                        "User-Agent": f"DiscordBot (https://github.com/slash-proc/gameroom-server, {__version__})"}
@@ -178,13 +183,29 @@ class GameroomBot:
         else:
             LOG.warning("Discord returned no watch message ID for cleanup")
 
-    async def start(self, interaction, owner):
+    async def open_player(self, interaction, room, user_id, member, user):
+        guild, channel = self.watch_context(interaction)
+        nickname = member.get("nick") or user.get("global_name") or user.get("username")
+        result = await self.api("/api/discord/watch", {"room_id": room, "user_id": user_id,
+            "guild_id": guild, "channel_id": channel, "nickname": nickname})
+        link = result.get("watch_url", "")
+        parsed = urlsplit(link)
+        if parsed.scheme != "https" or not parsed.hostname:
+            raise RuntimeError("The server returned a watch link without HTTPS.")
+        await self.discord(interaction, {"content": "", "components": [
+            {"type": 1, "components": [{"type": 2, "style": 5, "label": "Open player", "url": link}]},
+        ]})
+
+    async def start(self, interaction, owner, username=None):
         job = asyncio.current_task()
         guild = {"guild_id": interaction["guild_id"]} if interaction.get("guild_id") else {}
+        request = {"user_id": owner, **guild}
+        if isinstance(username, str) and username:
+            request["username"] = username
         # Serialize starts so retries install their enrollment waiters in the
         # same order in which the server issues and revokes their tokens.
         async with self.start_locks.setdefault(owner, asyncio.Lock()):
-            response = await self.api("/api/discord/stream", {"user_id": owner, **guild})
+            response = await self.api("/api/discord/stream", request)
             previous = self.enrolling.pop(owner, None)
             if previous is not None and previous is not job:
                 previous.cancel()
@@ -200,9 +221,9 @@ class GameroomBot:
                 enrollment_action = "Enter"
                 if response.get("can_reconnect"):
                     enrollment_action = "Select **Connect** to use your saved profile. To enroll again, enter"
+                fields = "**Server URL** and **Token**" if response.get("name_locked") else "**Server URL**, **Token**, and **Name**"
                 instructions = (
-                    f"In **Gameroom**, open **Stream → Relay**. {enrollment_action} the **Server URL**, **Token**, "
-                    "and **Name**, then select **Connect**. "
+                    f"In **Gameroom**, open **Stream → Relay**. {enrollment_action} the {fields}, then select **Connect**. "
                     "Set a stream password if prompted, then select **Start stream**.\n\n"
                     f'**Server URL**\n```\n{address}\n```\n'
                     f'**Token**\n```\n{response["enrollment_token"]}\n```\n'
@@ -217,16 +238,15 @@ class GameroomBot:
                     async with asyncio.timeout(600):
                         for _ in range(600):
                             state = await self.api("/api/discord/enrollment-status", enrollment)
-                            link = state.get("watch_url")
-                            if state.get("status") == "live" and isinstance(link, str):
-                                live = state
+                            if state.get("status") == "live" and isinstance(state.get("room_id"), str):
+                                live = state["room_id"]
                                 break
                             connected = connected or state.get("connected") is True
                             await self.pause(1)
                 except TimeoutError:
                     pass
                 if live is not None:
-                    await self.post_live(interaction, live["watch_url"], self.room_path(live["room_id"], owner))
+                    await self.post_live(interaction, live, self.room_path(live, owner))
                     return
                 message = ("No video arrived. Run `/stream` to start from Discord."
                            if connected else "Enrollment timed out. Run `/stream` again for a new token.")
@@ -243,8 +263,8 @@ class GameroomBot:
             async with asyncio.timeout(60):
                 for _ in range(60):
                     state = await self.api(room_path)
-                    if state.get("status") == "live" and isinstance(state.get("watch_url"), str):
-                        await self.post_live(interaction, state["watch_url"], room_path)
+                    if state.get("status") == "live":
+                        await self.post_live(interaction, room, room_path)
                         return
                     if state.get("status") in ("error", "stopped", "offline"):
                         raise RuntimeError(str(state.get("error") or "The relay stopped before video arrived."))
@@ -275,9 +295,21 @@ class GameroomBot:
             return ephemeral("This request has already been handled.")
         self.recent[identifier] = self.now() + 900
         data = interaction.get("data") or {}
+        if interaction.get("type") == 3:
+            watch = re.fullmatch(r"watch:([A-Za-z0-9_-]{1,32}):([0-9]{1,20}):([0-9]{1,20})", str(data.get("custom_id", "")))
+            if watch:
+                room, guild, channel = watch.groups()
+                try:
+                    context = self.watch_context(interaction)
+                except RuntimeError:
+                    return ephemeral("Discord channel unavailable.")
+                if context != (guild, channel):
+                    return ephemeral("Open the watch button in its original channel.")
+                self.background(interaction, lambda: self.open_player(interaction, room, owner, member, user))
+                return {"type": 5, "data": {"flags": 64}}
         if interaction.get("type") == 2:
             if data.get("name") == "stream":
-                self.background(interaction, lambda: self.start(interaction, owner))
+                self.background(interaction, lambda: self.start(interaction, owner, user.get("username")))
             elif data.get("name") == "linkrelay":
                 code = next((option.get("value") for option in data.get("options", []) if option.get("name") == "code"), None)
                 if not isinstance(code, str) or not code or len(code) > 128:

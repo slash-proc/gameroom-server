@@ -51,9 +51,12 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
                                      headers={"Authorization": f"Bearer {token or self.app.control.bot_token}", "X-Gameroom-Admin": "1"}) as response:
             return response.status, await response.json()
 
-    async def socket(self, path, token=None, protocols=None):
+    async def socket(self, path, token=None, protocols=None, cookie=None):
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        if cookie:
+            headers["Cookie"] = cookie
         client = await connect(self.ws_url + path, ssl=self.tls, proxy=None, subprotocols=protocols,
-                               additional_headers={"Authorization": f"Bearer {token}"} if token else None)
+                               additional_headers=headers)
         self.clients.append(client)
         return client
 
@@ -105,19 +108,25 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         status, state = await self.api(f"/api/rooms/{room_id}?user_id=100", method="GET")
         self.assertEqual(status, 200)
         self.assertEqual(state["status"], "live")
+        self.assertNotIn("watch_url", state)
         await control.send(json.dumps({"type": "hello", "settings": QUALITY, "saved": True,
                                        "presets": [], "allow_discord": True}))
         synced = await self.message(control, "state")
         self.assertEqual(synced["status"], "live", "Saving preferences must not hide an active stream")
-        parsed = urlsplit(state["watch_url"])
+        parsed = urlsplit(synced["watch_url"])
         self.assertEqual(parsed.path, f"/r/{room_id}")
         token = parse_qs(parsed.fragment)["token"][0]
         with self.assertRaises(InvalidStatus):
             await self.socket(f"/watch/{room_id}", protocols=["gameroom", "token.wrong"])
-        viewer = await self.socket(f"/watch/{room_id}", protocols=["gameroom", f"token.{token}"])
+        async with self.http.post(self.http_url + f"/api/viewer/{room_id}", json={"password": "owner-test-password"},
+                                  headers={"Authorization": f"Bearer {token}"}) as response:
+            self.assertEqual(response.status, 200)
+            name, morsel = next(iter(response.cookies.items()))
+            cookie = f"{name}={morsel.value}"
+        viewer = await self.socket(f"/watch/{room_id}", protocols=["gameroom", f"token.{token}"], cookie=cookie)
         self.assertEqual(viewer.subprotocol, "gameroom", "Never reflect the secret as the selected protocol")
         self.assertEqual(json.loads(await viewer.recv())["source"], "Room test")
-        legacy_viewer = await self.socket(f"/watch/{room_id}", protocols=["screenroom", f"token.{token}"])
+        legacy_viewer = await self.socket(f"/watch/{room_id}", protocols=["screenroom", f"token.{token}"], cookie=cookie)
         self.assertEqual(legacy_viewer.subprotocol, "screenroom", "Existing players retain their negotiated protocol")
         self.assertEqual(json.loads(await legacy_viewer.recv())["source"], "Room test")
         await legacy_viewer.close()

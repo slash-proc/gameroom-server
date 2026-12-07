@@ -88,7 +88,7 @@ class ViewerFeed:
 
 
 class Broadcast:
-    def __init__(self, token="", web_root=None, on_live=None, on_offline=None,
+    def __init__(self, token="", web_root=None, on_live=None, on_offline=None, on_viewers=None,
                  *, viewer_queue_bytes=16 * 1024 * 1024, viewer_queue_packets=256,
                  viewer_send_timeout=2.0, viewer_queue_seconds=0.5):
         if min(viewer_queue_bytes, viewer_queue_packets, viewer_send_timeout, viewer_queue_seconds) <= 0:
@@ -96,8 +96,9 @@ class Broadcast:
         self.token = token
         self.web_root = Path(web_root or ROOT / "web")
         self.publisher = None
+        self.last_keyframe_request = -float("inf")
         self.ended = False
-        self.viewers = set()
+        self.viewers = {}
         self.feeds = {}
         self.viewer_queue_bytes = viewer_queue_bytes
         self.viewer_queue_packets = viewer_queue_packets
@@ -109,6 +110,7 @@ class Broadcast:
         self.bytes = 0
         self.on_live = on_live
         self.on_offline = on_offline
+        self.on_viewers = on_viewers
 
     def response(self, status, body, content_type="text/html; charset=utf-8"):
         body = body.encode() if isinstance(body, str) else body
@@ -129,9 +131,15 @@ class Broadcast:
                 ("Audio codec", "Opus"),
                 ("Target bitrate", f'{self.info["bitrate"] / 1000:g} Mbps'),
             ))
-        facts.append(("Viewers", str(len(self.viewers))))
         rows = "".join(f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in facts)
-        return f'<div class="source"><span class="dot {"live" if self.publisher else ""}"></span><strong>{source}</strong></div><dl class="stream-facts">{rows}</dl>'
+        names = "".join(f"<li>{html.escape(name)}</li>" for name in self.viewer_names())
+        return (f'<div class="source"><span class="dot {"live" if self.publisher else ""}"></span><strong>{source}</strong></div>'
+                f'<dl class="stream-facts">{rows}</dl>'
+                f'<span id="viewer-count" hx-swap-oob="innerHTML">{len(self.viewers)}</span>'
+                f'<ul id="viewer-list" hx-swap-oob="innerHTML">{names}</ul>')
+
+    def viewer_names(self):
+        return list(self.viewers.values())
 
     def process_request(self, connection, request):
         path = urlsplit(request.path).path
@@ -201,8 +209,10 @@ class Broadcast:
     def remove_viewer(self, connection, feed):
         if self.feeds.get(connection) is feed:
             self.feeds.pop(connection, None)
-            self.viewers.discard(connection)
+            self.viewers.pop(connection, None)
             self.ready.discard(connection)
+            if self.on_viewers:
+                self.on_viewers()
 
     async def ingest(self, connection):
         if self.ended:
@@ -212,6 +222,7 @@ class Broadcast:
             await connection.close(1013, "A source is already connected")
             return
         self.publisher = connection
+        self.last_keyframe_request = -float("inf")
         live = False
         try:
             self.info = self.parse_hello(await asyncio.wait_for(connection.recv(), 10))
@@ -258,18 +269,28 @@ class Broadcast:
                     await self.on_offline()
             LOG.info("Source disconnected")
 
-    async def watch(self, connection):
+    async def request_keyframe(self, *, minimum_interval=0):
+        publisher = self.publisher
+        now = asyncio.get_running_loop().time()
+        if publisher is None or self.info is None or now - self.last_keyframe_request < minimum_interval:
+            return
+        self.last_keyframe_request = now
+        with contextlib.suppress(ConnectionClosed, TimeoutError):
+            async with asyncio.timeout(1):
+                await publisher.send(json.dumps({"type": "request_idr"}))
+
+    async def watch(self, connection, name="Guest"):
         if self.ended:
             await connection.close(1000, "Stream ended")
             return
-        self.viewers.add(connection)
+        self.viewers[connection] = name
         feed = ViewerFeed(self, connection)
         self.feeds[connection] = feed
+        if self.on_viewers:
+            self.on_viewers()
         try:
             feed.enqueue(json.dumps(self.info or {"type": "offline"}))
-            if self.publisher is not None and self.info is not None:
-                with contextlib.suppress(ConnectionClosed):
-                    await self.publisher.send(json.dumps({"type": "request_idr"}))
+            await self.request_keyframe()
             async for _ in connection:
                 # Watching has no application input/control channel, even for hand-crafted packets.
                 await connection.close(1008, "View-only connection")

@@ -55,6 +55,8 @@ with sync_playwright() as p:
         page.locator('#unlock-stream').click()
         page.locator('#watch-layout').wait_for(state='visible')
     page.screenshot(path=str(output / 'player-standby.png'), full_page=True)
+    if page.locator('#viewer-name').is_visible():
+        page.locator('#viewer-name').fill('First viewer')
     page.locator('#watch').click()
     try:
         page.wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
@@ -109,6 +111,8 @@ with sync_playwright() as p:
     second = context.new_page()
     second.on('pageerror', lambda error: errors.append(str(error)))
     second.goto(url, wait_until='networkidle')
+    if second.locator('#viewer-name').is_visible():
+        second.locator('#viewer-name').fill('Second viewer')
     second.locator('#watch').click()
     second.wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
     assert page.evaluate('window.__renderedFrames') > first

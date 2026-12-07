@@ -18,6 +18,7 @@ from server.control import ApiError, ControlHub
 from server.core import ROOT
 from server.proxy import ClientAddress
 from server.storage import IdentityStore
+from tests.viewer_fixture import discord_invite
 
 
 class AdminTests(unittest.IsolatedAsyncioTestCase):
@@ -131,9 +132,12 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         async with connect(ws_origin + "/control", ssl=self.tls, proxy=None, additional_headers=headers) as control:
             await control.recv()
             room = self.hub.new_room(self.hub.devices[device["device_id"]])
-            token = room["discord_watch_url"].split("#token=", 1)[1]
+            async with self.http.post(self.origin + f'/api/viewer/{room["id"]}/invite',
+                                      json={"code": discord_invite(room)}) as response:
+                self.assertEqual(response.status, 204)
+                name, cookie = next(iter(response.cookies.items()))
             async with connect(ws_origin + f'/watch/{room["id"]}', ssl=self.tls, proxy=None,
-                               subprotocols=["gameroom", f"token.{token}"]) as viewer:
+                               subprotocols=["gameroom"], additional_headers={"Cookie": f"{name}={cookie.value}"}) as viewer:
                 await viewer.recv()
                 async with await self.api(f'/api/admin/devices/{device["device_id"]}', "DELETE") as response:
                     self.assertEqual(response.status, 200)

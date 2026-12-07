@@ -1,5 +1,6 @@
 """Server-hosted Discord uses the same room and ownership state as the API."""
 import asyncio
+import base64
 from copy import deepcopy
 import json
 import os
@@ -9,6 +10,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 from aiohttp import ClientSession, ClientTimeout, TCPConnector
 from cryptography.hazmat.primitives import serialization
@@ -222,14 +224,17 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.environment.stop()
         self.directory.cleanup()
 
-    async def interaction(self, data, owner="100", interaction_type=2, guild_id=None, channel_id=None):
+    async def interaction(self, data, owner="100", interaction_type=2, guild_id=None, channel_id="888", nickname=None):
         self.sequence += 1
         payload = {"type": interaction_type, "id": str(self.sequence), "token": f"test-interaction-{self.sequence}",
-                   "application_id": "123456789", "member": {"user": {"id": owner}}, "data": data}
+                   "application_id": "123456789", "member": {"user": {"id": owner, "username": f"streamer-{owner}"}},
+                   "data": data}
         if guild_id is not None:
             payload["guild_id"] = guild_id
         if channel_id is not None:
             payload["channel_id"] = channel_id
+        if nickname:
+            payload["member"]["nick"] = nickname
         body = json.dumps(payload).encode()
         timestamp = str(int(time.time()))
         headers = {"Content-Type": "application/json", "X-Signature-Timestamp": timestamp,
@@ -249,9 +254,13 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         client = await connect(self.ws_url + "/control", ssl=self.tls, proxy=None,
                                additional_headers={"Authorization": f'Bearer {device["device_token"]}'})
         self.clients.append(client)
-        await self.message(client, "connected")
+        connected = await self.message(client, "connected")
+        if device.get("name_locked"):
+            self.assertTrue(connected["name_locked"])
+            self.assertEqual(connected["name"], device["name"])
         await client.send(json.dumps({"type": "hello", "settings": QUALITY, "saved": False,
-                                       "presets": [], "allow_discord": allow, "stream_password": "presenter-only-password"}))
+                                       "name": "Ignored local name", "presets": [], "allow_discord": allow,
+                                       "stream_password": "presenter-only-password"}))
         self.assertEqual((await self.message(client, "state"))["status"], "connected")
         return client
 
@@ -301,7 +310,7 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((method, url), ("PATCH", webhook + "/messages/@original"))
         token = delivery["content"].split("**Token**\n```\n", 1)[1].split("\n```", 1)[0]
         self.assertIn("**Server URL**\n```\nhttps://watch.example.com\n```\n", delivery["content"])
-        self.assertIn("the **Server URL**, **Token**, and **Name**, then select **Connect**.", delivery["content"])
+        self.assertIn("the **Server URL** and **Token**, then select **Connect**.", delivery["content"])
         self.assertNotIn(self.hub.admin_token, delivery["content"])
         self.assertFalse(any(method == "POST" for method, _, _ in self.transport.calls[first_call:]))
         return token, webhook, first_call
@@ -315,10 +324,13 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         async with self.http.post(self.url + "/api/devices", json={"enrollment_token": token}) as response:
             self.assertEqual(response.status, 201)
             device = await response.json()
+        self.assertEqual(device["name"], f"streamer-{owner}")
+        self.assertTrue(device["name_locked"])
         self.assertEqual(self.hub.devices[device["device_id"]]["discord_user_id"], owner)
         async with self.http.post(self.url + "/api/devices", json={"enrollment_token": token}) as response:
             self.assertEqual(response.status, 401)
         control = await self.connect_presenter(device)
+        self.assertEqual(self.hub.devices[device["device_id"]]["name"], f"streamer-{owner}")
         # This test polls enrollment every 10 ms. Let the bot observe Connect.
         with self.assertRaises(TimeoutError):
             await asyncio.wait_for(control.recv(), 0.1)
@@ -357,9 +369,9 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(public), 1)
         self.assertEqual(public[0][0], webhook + "?wait=true")
         self.assertEqual(public[0][1]["flags"], 0)
-        link = public[0][1]["components"][0]["components"][0]["url"]
-        self.assertEqual(link.split("#")[0], live["watch_url"].split("#")[0])
-        self.assertNotEqual(link, live["watch_url"], "Discord gets its own viewing grant")
+        button = public[0][1]["components"][0]["components"][0]
+        self.assertEqual(button["custom_id"], f'watch:{live["room_id"]}:{guild_id}:888')
+        self.assertNotIn("url", button, "The public button must not carry a viewing grant")
         self.assertEqual(deliveries[-2][0], "PATCH")
         self.assertNotIn(token, deliveries[-2][2]["content"])
         self.assertNotIn(token, json.dumps(public))
@@ -384,6 +396,22 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("authorized Discord server", self.transport.calls[-1][2]["content"])
         self.assertEqual(len(self.hub.enrollments), count, "Other Discord servers and DMs must not issue invitations")
         self.assertEqual(len([call for call in self.transport.calls if call[0] == "POST"]), 2)
+
+    async def test_discord_enrollment_locks_the_verified_username_on_connect(self):
+        token, _, _ = await self.request_enrollment("300", "987654321")
+        async with self.http.post(self.url + "/api/devices", json={"enrollment_token": token, "name": "Local name"}) as response:
+            self.assertEqual(response.status, 201)
+            device = await response.json()
+        target = self.ws_url + "/control"
+        headers = {"Authorization": f'Bearer {device["device_token"]}'}
+        async with connect(target, ssl=self.tls, proxy=None, additional_headers=headers) as control:
+            connected = await self.message(control, "connected")
+        enrollment = {field: device[field] for field in ("device_id", "name", "name_locked")}
+        expected = {"device_id": device["device_id"], "name": "streamer-300", "name_locked": True}
+        self.assertEqual(enrollment, expected)
+        self.assertEqual(connected, {"type": "connected", **expected})
+        if output := os.environ.get("GAMEROOM_IDENTITY_TRANSCRIPT"):
+            Path(output).write_text(json.dumps({"enrollment": enrollment, "connected": connected}, indent=2) + "\n")
 
     async def test_disconnected_account_can_enroll_a_replacement_presenter(self):
         device, control = await self.relay()
@@ -442,6 +470,8 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         first_call = len(self.transport.calls)
         reply = await self.interaction({"name": "stream"}, guild_id="987654321", channel_id="888")
         self.assertEqual(reply, {"type": 5, "data": {"flags": 64}})
+        managed_name = await self.message(control, "presenter_name")
+        self.assertEqual(managed_name, {"type": "presenter_name", "name": "streamer-100", "name_locked": True})
         command = await self.message(control, "command")
         self.assertEqual(command["settings"], QUALITY)
         self.assertFalse(command["save_settings"])
@@ -452,6 +482,9 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.clients.append(publisher)
         await publisher.send(source_info("Embedded Discord", 320, 180, 30))
         await publisher.send(packet(1, self.video[0], 0, 33333, key=True))
+        live_state = await self.message(control, "state")
+        while live_state["status"] != "live":
+            live_state = await self.message(control, "state")
         await asyncio.wait_for(self.bot.idle(), 5)
         self.assertEqual(self.hub.rooms[room_id]["status"], "live")
         public = [(url, body) for method, url, body in self.transport.calls if method == "POST"]
@@ -460,7 +493,69 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(url, "https://discord.com/api/v10/channels/888/messages")
         self.assertEqual(message["flags"], 0)
         self.assertNotIn("presenter-only-password", json.dumps(public))
-        self.assertIn("https://watch.example.com/r/", message["components"][0]["components"][0]["url"])
+        button = message["components"][0]["components"][0]
+        self.assertEqual(button["custom_id"], f"watch:{room_id}:987654321:888")
+        self.assertNotIn("url", button)
+
+        click = {"custom_id": button["custom_id"]}
+        rejected = await self.interaction(click, owner="200", interaction_type=3, guild_id="987654321", channel_id="999")
+        self.assertIn("original channel", rejected["data"]["content"])
+        reply = await self.interaction(click, owner="200", interaction_type=3, guild_id="987654321", nickname="Discord viewer")
+        self.assertEqual(reply, {"type": 5, "data": {"flags": 64}})
+        await asyncio.wait_for(self.bot.idle(), 5)
+        method, delivery, private = self.transport.calls[-1]
+        self.assertEqual(method, "PATCH")
+        self.assertTrue(delivery.endswith(f"/test-interaction-{self.sequence}/messages/@original"))
+        link = private["components"][0]["components"][0]
+        self.assertEqual(link["label"], "Open player")
+        self.assertEqual(urlsplit(link["url"]).path, f"/r/{room_id}")
+        code = parse_qs(urlsplit(link["url"]).fragment)["invite"][0]
+        async with self.http.post(self.url + f"/api/viewer/{room_id}/invite", json={"code": code}) as response:
+            self.assertEqual(response.status, 204)
+            name, morsel = next(iter(response.cookies.items()))
+            discord_cookie = f"{name}={morsel.value}"
+
+        generic = self.hub.rooms[room_id]["watch_url"]
+        token = parse_qs(urlsplit(generic).fragment)["token"][0]
+        async with self.http.post(self.url + f"/api/viewer/{room_id}", json={"password": "presenter-only-password"},
+                                  headers={"Authorization": f"Bearer {token}"}) as response:
+            self.assertEqual(response.status, 200)
+            name, morsel = next(iter(response.cookies.items()))
+            direct_cookie = f"{name}={morsel.value}"
+
+        transcript = [await self.message(control, "viewers")]
+        self.assertEqual(transcript[0], {"type": "viewers", "room_id": room_id, "viewers": []})
+
+        async def expect_roster(names):
+            async with asyncio.timeout(5):
+                while True:
+                    state = await self.message(control, "viewers")
+                    if state["viewers"] == names:
+                        transcript.append(state)
+                        self.assertEqual(state["room_id"], room_id)
+                        return
+
+        view_url = self.ws_url + f"/watch/{room_id}"
+        direct_name = base64.urlsafe_b64encode(b"<Direct viewer>").decode().rstrip("=")
+        async with connect(view_url, ssl=self.tls, proxy=None, subprotocols=["gameroom"],
+                           additional_headers={"Cookie": discord_cookie}) as discord_viewer:
+            await discord_viewer.recv()
+            await expect_roster(["Discord viewer"])
+            async with connect(view_url, ssl=self.tls, proxy=None,
+                               subprotocols=["gameroom", f"token.{token}", f"name.{direct_name}"],
+                               additional_headers={"Cookie": direct_cookie}) as direct_viewer:
+                await direct_viewer.recv()
+                await expect_roster(["Discord viewer", "<Direct viewer>"])
+                async with self.http.get(self.url + f"/status/{room_id}") as response:
+                    body = await response.text()
+                    self.assertIn('id="viewer-count" hx-swap-oob="innerHTML">2', body)
+                    self.assertIn("<li>Discord viewer</li><li>&lt;Direct viewer&gt;</li>", body)
+            await expect_roster(["Discord viewer"])
+        await expect_roster([])
+        if output := os.environ.get("GAMEROOM_VIEWER_TRANSCRIPT"):
+            initial = {key: live_state[key] for key in ("type", "room_id", "status")}
+            Path(output).write_text(json.dumps([managed_name, initial, *transcript], indent=2) + "\n")
+
         await self.interaction({"name": "stopstream"}, owner="200")
         await asyncio.wait_for(self.bot.idle(), 5)
         self.assertIn(room_id, self.hub.rooms, "An unlinked Discord account stopped another relay")

@@ -58,21 +58,22 @@ def ivf_frames(data):
         offset += 12 + size
 
 
-def create_demo(directory, width=1280, height=720, fps=30, seconds=4, codec="h264"):
+def create_demo(directory, width=1280, height=720, fps=30, seconds=4, codec="h264", keyframe_interval=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     format_name = {"h264": "h264", "hevc": "hevc", "av1": "ivf"}[codec]
     video_path, audio_path = directory / f"demo.{format_name}", directory / "demo.opus"
+    keyframe_interval = keyframe_interval or fps
     video_command = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size={width}x{height}:rate={fps}",
                      "-t", str(seconds), "-an", "-threads", "2", "-pix_fmt", "yuv420p", "-b:v", "3M"]
     if codec == "h264":
         video_command += ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-x264-params",
-                          f"keyint={fps}:min-keyint={fps}:scenecut=0:repeat-headers=1:aud=1"]
+                          f"keyint={keyframe_interval}:min-keyint={keyframe_interval}:scenecut=0:repeat-headers=1:aud=1"]
     elif codec == "hevc":
         video_command += ["-c:v", "libx265", "-preset", "ultrafast", "-tune", "zerolatency", "-x265-params",
-                          f"keyint={fps}:min-keyint={fps}:scenecut=0:repeat-headers=1:aud=1:pools=1:frame-threads=1:log-level=error"]
+                          f"keyint={keyframe_interval}:min-keyint={keyframe_interval}:scenecut=0:repeat-headers=1:aud=1:pools=1:frame-threads=1:log-level=error"]
     else:
-        video_command += ["-c:v", "libaom-av1", "-cpu-used", "8", "-lag-in-frames", "0", "-g", str(fps)]
+        video_command += ["-c:v", "libaom-av1", "-cpu-used", "8", "-lag-in-frames", "0", "-g", str(keyframe_interval)]
     audio_command = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
                      "-t", str(seconds), "-ac", "2", "-c:a", "libopus", "-frame_duration", "10", "-f", "opus", str(audio_path)]
     subprocess.run(video_command + ["-f", format_name, str(video_path)], check=True)
@@ -88,11 +89,14 @@ def create_demo(directory, width=1280, height=720, fps=30, seconds=4, codec="h26
     return frames, opus_packets(audio_path.read_bytes())
 
 
-async def demo_packets(width=1280, height=720, fps=30, repeat=True, codec="h264", work=None, include_audio=True):
+async def demo_packets(width=1280, height=720, fps=30, repeat=True, codec="h264", work=None, include_audio=True,
+                       keyframe_requests=None):
     work = work or Path(__file__).resolve().parents[1] / "build" / "demo"
     work.mkdir(parents=True, exist_ok=True)
+    seconds = 12 if keyframe_requests is not None else 4
+    keyframe_interval = seconds * fps if keyframe_requests is not None else fps
     with tempfile.TemporaryDirectory(prefix="run-", dir=work) as temp:
-        video, audio = await asyncio.to_thread(create_demo, temp, width, height, fps, codec=codec)
+        video, audio = await asyncio.to_thread(create_demo, temp, width, height, fps, seconds, codec, keyframe_interval)
         if codec == "av1":
             metadata = await asyncio.to_thread(subprocess.check_output, [
                 "ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "frame=key_frame",
@@ -113,12 +117,20 @@ async def demo_packets(width=1280, height=720, fps=30, repeat=True, codec="h264"
     if include_audio:
         events += [(i * 10000, 2, sample, False) for i, sample in enumerate(audio)]
     events.sort(key=lambda event: (event[0], event[1]))
-    sequence, loop = 0, 0
+    sequence, loop, video_index = 0, 0, 0
     start = asyncio.get_running_loop().time()
     while True:
         for timestamp, kind, payload, key in events:
             timestamp += loop * duration
             await asyncio.sleep(max(0, start + timestamp / 1e6 - asyncio.get_running_loop().time()))
+            if kind == 1 and keyframe_requests is not None:
+                # Restart at the IDR on request. The wire timestamps still
+                # advance at the normal cadence, like a Sunshine encoder.
+                if keyframe_requests.is_set():
+                    keyframe_requests.clear()
+                    video_index = 0
+                payload, key = video[video_index], keys[video_index]
+                video_index = (video_index + 1) % len(video)
             yield packet(kind, payload, timestamp, round(1e6 / fps) if kind == 1 else 10000,
                          sequence, key, codec_id)
             sequence += 1

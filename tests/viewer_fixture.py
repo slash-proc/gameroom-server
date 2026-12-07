@@ -1,6 +1,7 @@
 """An isolated owner/password room for generated media checks."""
 import secrets
 from server.control import digest
+from server.viewers import ViewerAccess
 
 PASSWORD = "generated-test-stream-password"
 
@@ -18,3 +19,8 @@ async def unlock(page, password=PASSWORD):
     await page.locator('#stream-password').fill(password)
     await page.locator('#unlock-stream').click()
     await page.locator('#watch-layout').wait_for(state='visible')
+    await page.locator('#viewer-name').fill('Test viewer')
+
+
+def discord_invite(room, name="Discord viewer"):
+    return ViewerAccess.discord_invite(room, {"name": name, "guild_id": "10", "user_id": "20"})

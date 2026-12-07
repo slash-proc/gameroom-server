@@ -118,7 +118,7 @@ class ControlHub:
         self.enrollments = enrollments
 
     def issue_enrollment(self, name, expires_in=86400, *, discord_user_id=None, discord_guild_id=None,
-                         reconnect_device_id=None):
+                         reconnect_device_id=None, name_locked=False):
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
             raise ApiError(400, "invalid_name", "Name this presenter (up to 80 characters)")
         if type(expires_in) is not int or not 300 <= expires_in <= 604800:
@@ -136,6 +136,8 @@ class ControlHub:
                 if invitation.get("discord_user_id") == discord_user_id and not invitation.get("used_at"):
                     invitation["revoked_at"] = now
             record.update(discord_user_id=discord_user_id, discord_guild_id=discord_guild_id)
+            if name_locked:
+                record["name_locked"] = True
             if reconnect_device_id is not None:
                 record["reconnect_device_id"] = reconnect_device_id
         enrollments[identifier] = record
@@ -158,6 +160,8 @@ class ControlHub:
         consumed = record | {"used_at": int(time.time()), "device_id": device_id}
         device = {"id": device_id, "name": record["name"], "token_hash": digest(device_token),
                   "allow_discord": True, "presets": []}
+        if record.get("name_locked"):
+            device["name_locked"] = True
         devices = self.device_records(self.devices)
         user_id = record.get("discord_user_id")
         if user_id:
@@ -165,6 +169,7 @@ class ControlHub:
             for other in devices.values():
                 if other.get("discord_user_id") == user_id:
                     other.pop("discord_user_id")
+                    other.pop("name_locked", None)
         devices[device_id] = device
         self.store.save(devices=devices, enrollments=self.enrollments | {record["id"]: consumed})
         self.enrollments[record["id"]] = consumed
@@ -172,8 +177,12 @@ class ControlHub:
             for other in self.devices.values():
                 if other.get("discord_user_id") == user_id:
                     other.pop("discord_user_id")
+                    other.pop("name_locked", None)
         self.devices[device_id] = device
-        return {"device_id": device_id, "device_token": device_token}
+        result = {"device_id": device_id, "device_token": device_token}
+        if device.get("name_locked"):
+            result.update(name=device["name"], name_locked=True)
+        return result
 
     async def revoke_device(self, device_id):
         device = self.devices.get(device_id)
@@ -193,19 +202,28 @@ class ControlHub:
                     await device["socket"].close(1008, "Presenter access revoked")
         self.codes = {key: value for key, value in self.codes.items() if value["device_id"] != device_id}
 
-    def discord_enrollment(self, user_id, guild_id, reconnect_device_id=None):
+    def discord_enrollment(self, user_id, guild_id, reconnect_device_id=None, username=None):
         self.require_enrollment_guild(guild_id)
         if not self.public_url:
             raise ApiError(503, "public_url_required", "Set PUBLIC_URL before enabling Discord presenter enrollment")
         if not isinstance(user_id, str) or not user_id.isascii() or not user_id.isdigit() or len(user_id) > 32:
             raise ApiError(400, "invalid_user", "Expected a Discord user ID")
-        invitation = self.issue_enrollment(f"Discord {user_id}", 600,
+        invitation = self.issue_enrollment(username or f"Discord {user_id}", 600,
                                            discord_user_id=user_id, discord_guild_id=guild_id,
-                                           reconnect_device_id=reconnect_device_id)
+                                           reconnect_device_id=reconnect_device_id, name_locked=bool(username))
         return {"status": "enrollment_required", "enrollment_id": invitation["id"],
                 "enrollment_token": invitation["enrollment_token"],
                 "expires_at": invitation["expires_at"], "server_url": self.public_url,
-                "can_reconnect": reconnect_device_id is not None}
+                "can_reconnect": reconnect_device_id is not None, "name_locked": bool(username)}
+
+    async def set_discord_name(self, device, username):
+        if not username or (device.get("name_locked") and device["name"] == username):
+            return
+        name = {"name": username, "name_locked": True}
+        self.store.save(devices=self.device_records(self.devices | {device["id"]: device | name}))
+        device.update(name)
+        with contextlib.suppress(ApiError):
+            await self.send(device, {"type": "presenter_name", **name})
 
     def require_enrollment_guild(self, guild_id):
         if not self.discord_guild_ids:
@@ -215,12 +233,8 @@ class ControlHub:
 
     @staticmethod
     def authenticate_viewer(room, token):
-        if token:
-            hashed = digest(token)
-            if hmac.compare_digest(hashed, room["discord_token_hash"]):
-                return "discord"
-            if hmac.compare_digest(hashed, room["token_hash"]):
-                return "password"
+        if token and hmac.compare_digest(digest(token), room["token_hash"]):
+            return
         raise ApiError(401, "invalid_viewer_token", "This viewing link is invalid or has expired")
 
     def room(self, room_id):
@@ -242,12 +256,34 @@ class ControlHub:
     async def state(self, device, room):
         with contextlib.suppress(ApiError):
             await self.send(device, {"type": "state", **self.room_state(room)})
+            self.viewers_changed(room)
+
+    def viewers_changed(self, room):
+        device = self.devices.get(room["device_id"])
+        if room["status"] == "stopped" or not device or not device.get("socket") or room.get("viewer_update"):
+            return
+        room["viewer_update"] = asyncio.create_task(self.send_viewers(device, room))
+
+    async def send_viewers(self, device, room):
+        broadcast = room["broadcast"]
+        try:
+            viewers = broadcast.viewer_names()
+            while room["status"] != "stopped":
+                await self.send(device, {"type": "viewers", "room_id": room["id"], "viewers": viewers})
+                current = broadcast.viewer_names()
+                if current == viewers:
+                    return
+                viewers = current
+        except ApiError:
+            pass
+        finally:
+            room.pop("viewer_update", None)
 
     @staticmethod
     def room_state(room, discord=False):
         result = {"room_id": room["id"], "status": room["status"]}
-        if room["status"] == "live":
-            result["watch_url"] = room["discord_watch_url"] if discord else room["watch_url"]
+        if room["status"] == "live" and not discord:
+            result["watch_url"] = room["watch_url"]
         if room.get("error"):
             result["error"] = room["error"]
         return result
@@ -268,13 +304,13 @@ class ControlHub:
 
     def new_room(self, device):
         from .app import Broadcast
-        room_id, token, discord_token = secrets.token_urlsafe(18), secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        room_id, token = secrets.token_urlsafe(18), secrets.token_urlsafe(32)
         room = {"id": room_id, "device_id": device["id"], "status": "starting", "token_hash": digest(token),
                 "watch_url": f'{device["origin"]}/r/{room_id}#token={token}',
-                "discord_token_hash": digest(discord_token),
-                "discord_watch_url": f'{device["origin"]}/r/{room_id}#token={discord_token}',
+                "discord_invites": {}, "discord_sessions": {},
                 "password_hash": device.get("viewer_password_hash", "")}
-        room["broadcast"] = Broadcast(web_root=self.web_root, on_live=lambda: self.live(room), on_offline=lambda: self.offline(room))
+        room["broadcast"] = Broadcast(web_root=self.web_root, on_live=lambda: self.live(room),
+                                      on_offline=lambda: self.offline(room), on_viewers=lambda: self.viewers_changed(room))
         self.rooms[room_id] = room
         device["room_id"] = room_id
         return room
@@ -285,9 +321,11 @@ class ControlHub:
             return None
         room["status"] = "stopped"
         room["token_hash"] = ""
-        room["discord_token_hash"] = ""
         room["watch_url"] = ""
-        room["discord_watch_url"] = ""
+        room["discord_invites"].clear()
+        room["discord_sessions"].clear()
+        if room.get("viewer_update"):
+            room["viewer_update"].cancel()
         room["broadcast"].ended = True
         return room
 
@@ -392,6 +430,23 @@ class ControlHub:
             return self.room_state(room, discord=True)
         if not isinstance(body, dict):
             raise ApiError(400, "invalid_json", "Expected a JSON object")
+        if path == "/api/discord/watch":
+            from .viewers import ViewerAccess, viewer_name
+
+            room_id, user_id, guild_id, channel_id = (body.get(key) for key in ("room_id", "user_id", "guild_id", "channel_id"))
+            if not isinstance(room_id, str) or not all(isinstance(value, str) and value.isascii()
+                    and value.isdecimal() and len(value) <= 32 for value in (user_id, guild_id, channel_id)):
+                raise ApiError(400, "invalid_viewer", "Open the watch button in Discord")
+            room = self.room(room_id)
+            device = self.devices.get(room["device_id"])
+            if not device or not device.get("allow_discord", True):
+                raise ApiError(403, "discord_disabled", "Discord viewing is unavailable")
+            if room["status"] != "live":
+                raise ApiError(409, "stream_not_live", "The stream is not live")
+            code = ViewerAccess.discord_invite(room, {"name": viewer_name(body.get("nickname")),
+                                                       "user_id": user_id, "guild_id": guild_id,
+                                                       "channel_id": channel_id})
+            return {"watch_url": room["watch_url"].split("#", 1)[0] + f"#invite={code}"}
         if path == "/api/discord/enrollment-status":
             user_id, guild_id = body.get("user_id"), body.get("guild_id")
             self.require_enrollment_guild(guild_id)
@@ -427,15 +482,24 @@ class ControlHub:
             if device.get("discord_user_id") not in (None, user_id):
                 # Only a new code generated locally can intentionally relink a device.
                 device.pop("discord_user_id", None)
+                device.pop("name_locked", None)
             for other in self.devices.values():
-                if other.get("discord_user_id") == user_id:
+                if other is not device and other.get("discord_user_id") == user_id:
                     other.pop("discord_user_id")
+                    other.pop("name_locked", None)
             device["discord_user_id"] = user_id
             self.persist()
             await self.send(device, {"type": "linked", "user_id": user_id})
             return {"ok": True, "device_id": device["id"], "name": device["name"]}
-        if path == "/api/discord/stream" and not any(item.get("discord_user_id") == body.get("user_id") for item in self.devices.values()):
-            return self.discord_enrollment(body.get("user_id"), body.get("guild_id"))
+        username = None
+        if path == "/api/discord/stream":
+            from .viewers import viewer_name
+
+            supplied = body.get("username")
+            if isinstance(supplied, str) and supplied.strip():
+                username = viewer_name(supplied)
+            if not any(item.get("discord_user_id") == body.get("user_id") for item in self.devices.values()):
+                return self.discord_enrollment(body.get("user_id"), body.get("guild_id"), username=username)
         device = self.owner(body.get("user_id"))
         if path == "/api/discord/stop":
             return await self.stop(device)
@@ -444,8 +508,11 @@ class ControlHub:
         if not device.get("settings_synced"):
             guild_id = body.get("guild_id")
             if isinstance(guild_id, str) and guild_id in self.discord_guild_ids and self.public_url:
-                return self.discord_enrollment(body["user_id"], guild_id, reconnect_device_id=device["id"])
+                invite = self.discord_enrollment(body["user_id"], guild_id, reconnect_device_id=device["id"], username=username)
+                await self.set_discord_name(device, username)
+                return invite
             raise ApiError(409, "relay_offline", "Connect your saved presenter in Gameroom")
+        await self.set_discord_name(device, username)
         pending = next((record for record in self.enrollments.values()
                         if record.get("discord_user_id") == body["user_id"]
                         and not record.get("used_at") and not record.get("revoked_at")), None)
@@ -493,7 +560,8 @@ class ControlHub:
         device["socket"] = connection
         device["origin"] = self.public_url or f"https://{request.host}"
         try:
-            await self.send(device, {"type": "connected", "device_id": device["id"], "name": device["name"]})
+            await self.send(device, {"type": "connected", "device_id": device["id"], "name": device["name"],
+                                     "name_locked": bool(device.get("name_locked"))})
             async for raw in connection:
                 request_id = None
                 try:
@@ -530,6 +598,8 @@ class ControlHub:
                         current = self.rooms.get(device.get("room_id"))
                         await self.send(device, {"type": "state", "device_id": device["id"],
                                                  **(self.room_state(current) if current else {"status": "connected"})})
+                        if current:
+                            self.viewers_changed(current)
                     elif kind == "result":
                         if message.get("ok") is False:
                             room = self.rooms.get(device.get("room_id"))

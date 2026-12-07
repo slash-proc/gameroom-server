@@ -1,5 +1,6 @@
 const MAX_PENDING_BYTES = 16 * 1024 * 1024;
 const MAX_PENDING_PACKETS = 512;
+const KEYFRAME_INTERVAL_MS = 2000;
 
 function sizeLabel(bytes) {
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
@@ -9,7 +10,8 @@ function sizeLabel(bytes) {
 }
 
 export class ClipControls {
-  constructor() {
+  constructor(requestKeyframe) {
+    this.requestKeyframe = requestKeyframe;
     const field = name => document.getElementById(`clip-${name}`);
     this.toggle = field('toggle');
     this.details = field('details');
@@ -42,6 +44,7 @@ export class ClipControls {
     this.details.hidden = false;
     this.status.textContent = 'Opening clip storage';
     this.available = this.pendingBytes = this.pendingPackets = 0;
+    this.nextKeyframeRequest = 0;
     this.buffered.textContent = '0 s';
     this.size.textContent = '0 B';
     this.storage.textContent = 'Unavailable';
@@ -151,6 +154,7 @@ export class ClipControls {
       this.configuration = { epoch, revision };
       decoderConfig = { codec, codedWidth: source.width, codedHeight: source.height };
       if (config.length) decoderConfig.description = config.slice();
+      this.nextKeyframeRequest = 0;
     }
     if (!this.configuration) return;
     if (this.pendingBytes + data.byteLength > MAX_PENDING_BYTES || this.pendingPackets >= MAX_PENDING_PACKETS) {
@@ -158,6 +162,15 @@ export class ClipControls {
       this.capturing = false;
       this.worker.postMessage({ type: 'pause' });
       return;
+    }
+    if (kind === 1) {
+      const now = performance.now();
+      if (key) {
+        this.nextKeyframeRequest = now + KEYFRAME_INTERVAL_MS;
+      } else if (now >= this.nextKeyframeRequest) {
+        this.nextKeyframeRequest = now + KEYFRAME_INTERVAL_MS;
+        this.requestKeyframe();
+      }
     }
     this.batch ??= [];
     this.batch.push({ kind, key, timestamp, duration, data: data.slice(), decoderConfig });

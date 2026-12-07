@@ -3,14 +3,23 @@ import { ClipControls } from '/clips.js';
 
 const $ = id => document.getElementById(id);
 const room = location.pathname.match(/^\/r\/([A-Za-z0-9_-]+)$/)?.[1];
-const viewerToken = new URLSearchParams(location.hash.slice(1)).get('token') || '';
+const link = new URLSearchParams(location.hash.slice(1));
+let discordInvite = link.get('invite');
+const viewerToken = discordInvite ? '' : link.get('token') || '';
+const viewerHeaders = viewerToken ? { Authorization: `Bearer ${viewerToken}` } : {};
+const nickname = $('viewer-name');
+$('viewer-name-label').hidden = !viewerToken;
+nickname.required = !!viewerToken;
+if (viewerToken) nickname.value = sessionStorage.getItem('gameroom.viewerName') || '';
 let viewerAuthorized = false;
 // Link secrets stay in the fragment and WebSocket subprotocol: they never enter
 // HTTP request URLs, access logs, or Discord's link preview requests.
 document.addEventListener('htmx:config:request', event => {
   if (!viewerAuthorized) { event.preventDefault(); return; }
   const request = event.detail.ctx.request;
-  if (new URL(request.action, location.href).pathname === `/status/${room}`) request.headers.Authorization = `Bearer ${viewerToken}`;
+  if (viewerToken && new URL(request.action, location.href).pathname === `/status/${room}`) {
+    request.headers.Authorization = viewerHeaders.Authorization;
+  }
 });
 document.addEventListener('htmx:before:response', event => {
   if ([401, 404].includes(event.detail.ctx.response.status)) {
@@ -21,18 +30,27 @@ document.addEventListener('htmx:before:response', event => {
 
 async function checkViewerAccess() {
   try {
-    if (!room || !viewerToken) throw new Error('Open a stream link');
-    const response = await fetch(`/api/viewer/${room}`, { headers: { Authorization: `Bearer ${viewerToken}` } });
+    if (!room) throw new Error('Open a stream link');
+    if (discordInvite) {
+      const redemption = await fetch(`/api/viewer/${room}/invite`, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: discordInvite }) });
+      if (!redemption.ok) throw new Error((await redemption.json()).message || 'Open a new watch link in Discord');
+      discordInvite = null;
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+    const response = await fetch(`/api/viewer/${room}`, { headers: viewerHeaders });
     const access = await response.json();
     if (!response.ok) throw new Error(access.message || 'Stream unavailable');
     viewerAuthorized = access.authenticated;
     $('viewer-access').hidden = viewerAuthorized;
     $('watch-layout').hidden = !viewerAuthorized;
     $('password-form').hidden = viewerAuthorized || !access.password_configured;
-    $('access-status').textContent = access.password_configured ? '' : 'The stream owner has not set a password';
+    $('access-status').textContent = viewerAuthorized || access.password_configured ? '' : 'The stream owner has not set a password';
     if (viewerAuthorized) window.htmx?.trigger('#source-status', 'refresh');
   } catch (error) {
     viewerAuthorized = false;
+    $('viewer-count').textContent = '0';
+    $('viewer-list').replaceChildren();
     $('viewer-access').hidden = false;
     $('watch-layout').hidden = true;
     $('password-form').hidden = true;
@@ -46,7 +64,7 @@ $('password-form').addEventListener('submit', async event => {
   $('unlock-stream').disabled = true;
   try {
     const response = await fetch(`/api/viewer/${room}`, { method: 'POST',
-      headers: { Authorization: `Bearer ${viewerToken}`, 'Content-Type': 'application/json' },
+      headers: { ...viewerHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: $('stream-password').value }) });
     $('stream-password').value = '';
     const result = await response.json();
@@ -58,7 +76,12 @@ $('password-form').addEventListener('submit', async event => {
 checkViewerAccess();
 const canvas = $('video');
 const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
-const clips = new ClipControls();
+const stageControls = $('stage-controls-toggle');
+const clips = new ClipControls(() => {
+  if (!viewerAuthorized || socket?.readyState !== WebSocket.OPEN) return;
+  fetch(`/api/viewer/${room}/keyframe`, { method: 'POST', headers: viewerHeaders })
+    .catch(() => {});
+});
 let core, socket, video, audio, audioContext, volumeGain, source;
 let generation = 0, revision = -1, muted = true;
 let clipEpoch = 0;
@@ -137,6 +160,7 @@ function resetDecoders() {
 
 function idle(title = '') {
   $('screen').classList.remove('playing');
+  stageControls.setAttribute('aria-expanded', 'false');
   $('waiting').hidden = false;
   $('waiting-title').textContent = title;
   $('waiting-title').hidden = !title;
@@ -152,7 +176,7 @@ function stop() {
   socket = null;
   resetDecoders();
   $('watch').disabled = false;
-  $('watch').hidden = false;
+  $('watch-form').hidden = false;
   $('pause').disabled = true;
   $('sound').disabled = true;
   $('volume').disabled = true;
@@ -294,7 +318,6 @@ async function watch({ retrying = false, hardwareAcceleration = 'no-preference' 
   $('watch').disabled = true;
   opening = true;
   try {
-    if (room && !viewerToken) throw new Error('Viewing link incomplete');
     if (!audioContext) {
       audioContext = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
       volumeGain = audioContext.createGain();
@@ -306,13 +329,17 @@ async function watch({ retrying = false, hardwareAcceleration = 'no-preference' 
     if (current !== generation) return;
     core = initialized;
     opening = false;
-    const watchPath = room ? `/watch/${room}` : '/watch';
-    socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${watchPath}`,
-                           room ? ['gameroom', `token.${viewerToken}`] : []);
+    const protocols = ['gameroom'];
+    if (viewerToken) {
+      const encodedName = btoa(String.fromCharCode(...new TextEncoder().encode(nickname.value)))
+        .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+      protocols.push(`token.${viewerToken}`, `name.${encodedName}`);
+    }
+    socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/watch/${room}`, protocols);
     socket.binaryType = 'arraybuffer';
     socket.onopen = () => {
       if (current !== generation) return;
-      $('watch').hidden = true;
+      $('watch-form').hidden = true;
       $('pause').disabled = false;
       $('sound').disabled = false;
       $('volume').disabled = false;
@@ -403,7 +430,15 @@ async function watch({ retrying = false, hardwareAcceleration = 'no-preference' 
   } catch (error) { if (current === generation) { stop(); showError(error); } }
 }
 
-$('watch').addEventListener('click', () => watch());
+$('watch-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (viewerToken) {
+    nickname.value = nickname.value.trim();
+    if (!nickname.reportValidity()) return;
+    sessionStorage.setItem('gameroom.viewerName', nickname.value);
+  }
+  watch();
+});
 $('pause').addEventListener('click', stop);
 $('sound').addEventListener('click', () => {
   muted = !muted;
@@ -419,8 +454,30 @@ $('volume').addEventListener('input', event => {
   updateVolume();
   if (!muted) audioContext?.resume().catch(showError);
 });
-$('fullscreen').addEventListener('click', () => {
-  (document.fullscreenElement ? document.exitFullscreen() : $('screen').requestFullscreen()).catch(showError);
+const screen = $('screen');
+const fullscreen = $('fullscreen');
+const settingsToggle = $('playback-settings-toggle');
+function toggleDisclosure(button) {
+  button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+}
+stageControls.addEventListener('click', () => toggleDisclosure(stageControls));
+settingsToggle.addEventListener('click', () => toggleDisclosure(settingsToggle));
+canvas.addEventListener('click', () => {
+  if (stageControls.getClientRects().length) {
+    stageControls.focus({ preventScroll: true });
+    toggleDisclosure(stageControls);
+  }
+});
+$('player-stage').addEventListener('keydown', event => {
+  if (event.key === 'Escape' && stageControls.getClientRects().length &&
+      stageControls.getAttribute('aria-expanded') === 'true') {
+    stageControls.focus({ preventScroll: true });
+    stageControls.setAttribute('aria-expanded', 'false');
+  }
+});
+fullscreen.hidden = !document.fullscreenEnabled || !screen.requestFullscreen;
+fullscreen.addEventListener('click', () => {
+  (document.fullscreenElement ? document.exitFullscreen() : screen.requestFullscreen()).catch(showError);
 });
 $('playback-fps').value = String(playbackFps);
 $('playback-fps').addEventListener('change', event => {

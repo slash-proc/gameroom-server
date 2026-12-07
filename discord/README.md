@@ -1,6 +1,6 @@
 # Gameroom Discord bot
 
-A separately maintained Python 3.14 package bundled in the Gameroom server image. Set `DISCORD_ENABLED=true` on the server to enable it. `/stream` starts the caller’s linked presenter using its current settings and posts a one-click watch link when video arrives. `/stopstream` ends the stream and revokes the link.
+A separately maintained Python 3.14 package bundled in the Gameroom server image. Set `DISCORD_ENABLED=true` on the server to enable it. `/stream` starts the caller’s linked presenter using its current settings and posts **Watch stream** when video arrives. `/stopstream` ends the stream and revokes viewing access.
 
 This integration uses Discord’s HTTP interactions endpoint. It verifies Ed25519 signatures against the exact request body and rejects stale requests. The server checks relay ownership and the client’s Allow Discord setting through the same control service in both deployment modes. The standalone bot service token has no role in viewer URLs.
 
@@ -88,15 +88,18 @@ servers. Select **Connect** to reuse a saved profile, or use the new token to
 enroll a presenter again. The Gameroom server allows
 automatic enrollment in the Discord servers listed in `DISCORD_GUILD_IDS`. It
 accepts a comma-separated list and falls back to the legacy `DISCORD_GUILD_ID`.
-The user enters **Server URL**, **Token**, and **Name** in Gameroom and selects
-**Connect** to redeem the token and open the relay connection.
+The user enters **Server URL** and **Token** in Gameroom and selects **Connect**.
+Redeeming the token fills and locks the presenter **Name** with their Discord
+username.
 Running `/stream` again during enrollment replaces the pending token immediately.
 The server links that device to the Discord caller. After connecting, select
 **Start stream** in Gameroom. The bot waits up to ten minutes for live video,
-clears the private setup instructions, and posts a watch link in the channel
+clears the private setup instructions, and posts **Watch stream** in the channel
 where `/stream` was requested. `/linkrelay` supports presenters enrolled
 manually through the admin page.
-The regular player URL requires the stream password.
+Click **Watch stream** to receive a private **Open player** link with your
+Discord name attached. The link can be redeemed once within five minutes.
+The presenter's generic invite asks for the stream password and a nickname.
 
 When a stream ends, the bot deletes its watch message. Configure
 `DISCORD_BOT_TOKEN` and give the bot permission to post in the channel so it
@@ -187,9 +190,10 @@ Requests use `Authorization: Bearer BOT_CONTROL_TOKEN`:
 | Endpoint | Body / query | Result |
 | --- | --- | --- |
 | `POST /api/discord/link` | `{user_id, code}` | Links the caller to the code’s relay |
-| `POST /api/discord/stream` | `{user_id, guild_id?}` | `202 {room_id,status}` for a connected presenter |
+| `POST /api/discord/stream` | `{user_id,guild_id?,username?}` | `202 {room_id,status}` for a connected presenter |
 | `POST /api/discord/enrollment-status` | `{user_id,guild_id,enrollment_id}` | Connection and live stream status for the invitation's presenter |
-| `GET /api/rooms/<room_id>` | `?user_id=...` | `{status,watch_url}` when live |
+| `POST /api/discord/watch` | `{room_id,user_id,guild_id,channel_id,nickname}` | `{watch_url}` for the viewer who pressed the button |
+| `GET /api/rooms/<room_id>` | `?user_id=...` | `{room_id,status,error?}` |
 | `POST /api/discord/stop` | `{user_id}` | Stops the caller’s relay |
 
 The server uses the connected presenter's current capture settings. Failures use

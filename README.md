@@ -20,11 +20,12 @@ ID/public key, `PUBLIC_URL`, and `DISCORD_GUILD_IDS` as a comma-separated list
 of Discord server IDs. Members invoking `/stream` in an authorized server without
 a ready presenter receive **Server URL** and a private, one-use **Token** valid
 for ten minutes. A saved presenter can connect using its existing credentials.
-They enter those values and a **Name** in Gameroom, then select **Connect**.
+They enter those values in Gameroom and select **Connect**. Gameroom fills and
+locks **Name** using their Discord username.
 Redeeming the token also links the presenter to that Discord account. The
 presenter then selects **Start stream** in Gameroom. The bot waits up to ten
 minutes for live video, clears the private setup instructions, and posts a
-one-click watch link in the channel where the request was made. Existing
+**Watch stream** button in the channel where the request was made. Existing
 manually enrolled presenters can use `/linkrelay`. The server uses the legacy
 `DISCORD_GUILD_ID` as a fallback when `DISCORD_GUILD_IDS` is empty.
 
@@ -33,18 +34,18 @@ instance checks each server in `DISCORD_GUILD_IDS` and updates its command list
 if it differs from the definitions shipped with that instance.
 [Discord setup](discord/README.md#register-discord-commands)
 
-Each stream owner sets **Stream password** in the presenter. Ordinary viewing
-links require that password. The server stores a salted scrypt hash, and a
-successful password check grants a room-scoped, Secure, HttpOnly cookie for
+Each stream owner sets **Stream password** in the presenter. The presenter’s
+generic invite link asks viewers for the password and a nickname. The server
+stores a salted scrypt hash, and a successful password check grants a
+room-scoped, Secure, HttpOnly cookie for
 12 hours. Changing the password invalidates existing grants and closes current
 viewer sockets. Stopping a stream or disconnecting its presenter revokes its
 links and grants. Password attempts are rate limited.
 
-Discord-issued links contain a separate viewing token that bypasses the stream
-password. These links can be forwarded, so anyone holding one can watch until
-the stream ends. The presenter never receives that bypass token. Discord works
-without setting a viewing password; ordinary links remain blocked until the
-owner sets one. Standalone streaming and password access require no Discord
+In Discord, **Watch stream** gives the viewer a private, one-use **Open player**
+link. Gameroom sets their Discord name and opens the player without a stream
+password prompt. The web player and presenter show the same live viewer count
+and names. Standalone streaming and password access work without a Discord
 account or integration. The anonymous legacy `/watch` route is disabled.
 Upgrade the presenter alongside the server to set a stream password. Existing
 device enrollment and Sunshine pairing remain valid.

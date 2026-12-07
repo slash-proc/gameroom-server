@@ -108,6 +108,8 @@ async def exercise(browser_name, url, directory, *, test_fallback=False):
         if await page.locator('#password-form').is_visible():
             from tests.viewer_fixture import unlock, PASSWORD
             await unlock(page, os.environ.get('STREAM_PASSWORD') or PASSWORD)
+        if await page.locator('#viewer-name').is_visible():
+            await page.locator('#viewer-name').fill('AV1 test viewer')
         capabilities = await page.evaluate('''async () => ({
           videoDecoder: !!window.VideoDecoder,
           audioDecoder: !!window.AudioDecoder,
@@ -150,7 +152,7 @@ async def exercise(browser_name, url, directory, *, test_fallback=False):
             after = await page.evaluate("document.getElementById('video').toDataURL()")
             assert before != after, 'Video stopped advancing after the AV1 fallback'
             assert await page.locator('#error').is_hidden(), await page.locator('#error').text_content()
-        await page.wait_for_function("document.getElementById('source-status').textContent.includes('Viewers')")
+        await page.wait_for_function("document.getElementById('viewer-count').textContent === '1'")
         result = {
             'browser': browser_name, 'capabilities': capabilities,
             'changing_decoded_video': True, 'decoded_size': await page.locator('#picture-size').inner_text(),

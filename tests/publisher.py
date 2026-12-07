@@ -39,21 +39,22 @@ async def enroll(origin, tls, invite):
             return await response.json()
 
 
-async def media(socket, codec, width, height, fps, work, include_audio):
+async def media(socket, codec, width, height, fps, work, include_audio, keyframe_requests):
     await socket.send(source_info(NAME, width, height, fps, codec, 3000))
-    async for record in demo_packets(width, height, fps, codec=codec, work=work, include_audio=include_audio):
+    async for record in demo_packets(width, height, fps, codec=codec, work=work, include_audio=include_audio,
+                                     keyframe_requests=keyframe_requests):
         await socket.send(record)
 
 
-async def monitor_media(socket):
-    # The fixture already includes a keyframe every second. Drain IDR requests
-    # while they wait for the next keyframe in the generated sequence.
-    async for _ in socket:
-        pass
+async def monitor_media(socket, keyframe_requests):
+    async for raw in socket:
+        if keyframe_requests is not None and json.loads(raw).get("type") == "request_idr":
+            keyframe_requests.set()
     raise ValueError("Media connection closed")
 
 
-async def publish(origin, tls, device, codec, password, viewer_origin, work, on_live, include_audio=True):
+async def publish(origin, tls, device, codec, password, viewer_origin, work, on_live, include_audio=True,
+                  *, keyframes_on_request=False):
     ws = "wss:" + origin.removeprefix("https:")
     options = dict(ssl=tls, additional_headers={"Authorization": f'Bearer {device["device_token"]}'},
                    compression=None)
@@ -92,8 +93,10 @@ async def publish(origin, tls, device, codec, password, viewer_origin, work, on_
                     if message.get("action") == "stop" or message.get("status") in ("error", "stopped"):
                         return
 
+            keyframe_requests = asyncio.Event() if keyframes_on_request else None
             tasks = [asyncio.create_task(task) for task in (
-                media(ingest, codec, width, height, fps, work, include_audio), monitor_media(ingest), monitor_room(),
+                media(ingest, codec, width, height, fps, work, include_audio, keyframe_requests),
+                monitor_media(ingest, keyframe_requests), monitor_room(),
             )]
             try:
                 finished, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

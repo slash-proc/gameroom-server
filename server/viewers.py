@@ -1,12 +1,14 @@
 """Password verification and room-scoped browser grants."""
 import asyncio
+import base64
 from collections import OrderedDict, deque
 import hashlib
 import hmac
 import secrets
 import time
+import unicodedata
 
-from .control import ApiError
+from .control import ApiError, digest
 
 
 def password_bytes(password):
@@ -30,6 +32,24 @@ def password_matches(password, stored):
         return False
     salt, _ = stored.split(":", 1)
     return hmac.compare_digest(password_digest(password, bytes.fromhex(salt)), stored)
+
+
+def viewer_name(value):
+    if not isinstance(value, str):
+        return "Guest"
+    name = "".join(char for char in value.strip() if unicodedata.category(char) not in ("Cc", "Cs", "Cf"))
+    return name[:64].strip() or "Guest"
+
+
+def nickname_from_protocol(offered):
+    value = next((item[5:] for item in offered if item.startswith("name.")), "")
+    if not value.isascii() or len(value) > 344:
+        return "Guest"
+    try:
+        decoded = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+        return viewer_name(decoded.decode())
+    except ValueError:
+        return "Guest"
 
 
 class PasswordAttempts:
@@ -60,6 +80,7 @@ class PasswordAttempts:
 
 class ViewerAccess:
     lifetime = 12 * 60 * 60
+    invite_lifetime = 5 * 60
 
     def __init__(self):
         self.key = secrets.token_bytes(32)
@@ -88,3 +109,44 @@ class ViewerAccess:
         expires = str(int(time.time()) + self.lifetime)
         response.set_cookie(self.cookie_name(room), f"{expires}.{self.signature(room, expires)}",
                             max_age=self.lifetime, secure=True, httponly=True, samesite="Strict", path="/")
+
+    @staticmethod
+    def discord_cookie_name(room):
+        return "gameroom_discord_view_" + room["id"]
+
+    @classmethod
+    def discord_invite(cls, room, identity):
+        now = time.monotonic()
+        invites = room["discord_invites"]
+        for hashed, invite in tuple(invites.items()):
+            if invite["expires"] <= now:
+                invites.pop(hashed)
+        code = secrets.token_urlsafe(32)
+        invites[digest(code)] = {**identity, "expires": now + cls.invite_lifetime}
+        return code
+
+    @classmethod
+    def redeem_discord_invite(cls, response, room, code):
+        key = digest(code) if isinstance(code, str) and code.isascii() and len(code) == 43 else ""
+        identity = room["discord_invites"].pop(key, None)
+        now = time.monotonic()
+        if not identity or identity["expires"] <= now:
+            raise ApiError(401, "invalid_viewer_invite", "Open a new watch link in Discord")
+        token = secrets.token_urlsafe(32)
+        sessions = room["discord_sessions"]
+        for hashed, session in tuple(sessions.items()):
+            if session["expires"] <= now:
+                sessions.pop(hashed)
+        sessions[digest(token)] = {**identity, "expires": now + cls.lifetime}
+        response.set_cookie(cls.discord_cookie_name(room), token, max_age=cls.lifetime,
+                            secure=True, httponly=True, samesite="Strict", path="/")
+
+    @classmethod
+    def discord_identity(cls, request, room):
+        token = request.cookies.get(cls.discord_cookie_name(room), "")
+        if not token.isascii() or len(token) != 43:
+            return None
+        identity = room["discord_sessions"].get(digest(token))
+        if identity and identity["expires"] > time.monotonic():
+            return identity
+        return None

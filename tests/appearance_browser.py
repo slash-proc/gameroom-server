@@ -16,6 +16,7 @@ from playwright.async_api import async_playwright
 
 from server.app import Broadcast
 from tests.playback_limit_browser import INSTRUMENT, publish, snapshot
+from tests.viewer_fixture import create_room, discord_invite, unlock
 
 
 async def no_horizontal_overflow(page):
@@ -37,8 +38,54 @@ async def playback_labels_clear_of_video(page):
         assert label['y'] >= screen['y'] + screen['height'] - 1, (selector, screen, label)
 
 
+async def check_phone_playback(browser, watch_url):
+    portrait = {'width': 390, 'height': 844}
+    context = await browser.new_context(ignore_https_errors=True, viewport=portrait,
+                                        is_mobile=True, has_touch=True)
+    await context.add_init_script(INSTRUMENT)
+    try:
+        page = await context.new_page()
+        await page.goto(watch_url, wait_until='networkidle')
+        await unlock(page)
+        await page.locator('#viewer-name').fill('Phone viewer')
+        await page.locator('#watch').tap()
+        await page.locator('#screen.playing').wait_for()
+        await page.evaluate('window.__mobileSocket = window.__fpsSocket')
+        screen = page.locator('#screen')
+        assert (await screen.bounding_box())['width'] == portrait['width']
+        settings = page.locator('#playback-settings-toggle')
+        assert await page.locator('#playback-fps').is_hidden()
+        await settings.tap()
+        await page.locator('#playback-fps').select_option('30')
+        await settings.tap()
+
+        controls = page.locator('#stage-controls-toggle')
+        for width, height in ((844, 390), (568, 320)):
+            await page.set_viewport_size({'width': width, 'height': height})
+            await no_horizontal_overflow(page)
+            assert await screen.bounding_box() == {'x': 0, 'y': 0, 'width': width, 'height': height}
+            assert await page.locator('#sound').is_hidden()
+            await controls.tap()
+            assert await page.locator('#sound').is_visible()
+            await page.locator('#sound').press('Escape')
+            assert await controls.evaluate('button => button === document.activeElement')
+            assert await page.locator('#sound').is_hidden()
+
+        await page.locator('#video').tap(position={'x': 120, 'y': 100})
+        assert await page.locator('#sound').is_visible()
+        await page.keyboard.press('Escape')
+        assert await page.locator('#sound').is_hidden()
+
+        await page.set_viewport_size(portrait)
+        await no_horizontal_overflow(page)
+        assert await page.locator('#sound').is_visible()
+        assert await controls.is_hidden()
+        assert await page.evaluate('window.__mobileSocket === window.__fpsSocket && window.__fpsSocket.readyState === WebSocket.OPEN')
+    finally:
+        await context.close()
+
+
 async def main():
-    from tests.viewer_fixture import create_room, unlock
     directory = Path('/app/build/browser/appearance')
     directory.mkdir(parents=True, exist_ok=True)
     os.environ.update(CONTROL_DIRECTORY=str(directory / 'control'),
@@ -120,6 +167,7 @@ async def main():
                         if publisher.done():
                             publisher.result()
                         await asyncio.sleep(0.01)
+                await page.locator('#viewer-name').fill('Direct viewer')
                 await page.locator('#watch').click()
                 await page.wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
                 await playback_labels_clear_of_video(page)
@@ -151,6 +199,7 @@ async def main():
                 assert await page.locator('#sound').get_attribute('aria-pressed') == 'true'
                 assert await page.locator('#error').is_hidden(), await page.locator('#error').text_content()
                 await page.screenshot(path=str(directory / 'theater-live.png'), full_page=True)
+                await check_phone_playback(browser, room['watch_url'])
                 await page.locator('#pause').click()
             finally:
                 publisher.cancel()
@@ -183,10 +232,20 @@ async def main():
             assert await blocked_page.locator('html').get_attribute('data-layout') == 'wide'
             discord_context = await browser.new_context(ignore_https_errors=True)
             discord_page = await discord_context.new_page()
-            await discord_page.goto(room['discord_watch_url'], wait_until='networkidle')
+            await discord_page.goto(f'{address}/r/{room["id"]}#invite={discord_invite(room)}', wait_until='networkidle')
             await discord_page.locator('#watch-layout').wait_for(state='visible')
             assert await discord_page.locator('#password-form').is_hidden()
-            await discord_page.wait_for_function("document.getElementById('source-status').textContent.includes('Viewers')")
+            assert await discord_page.locator('#viewer-name').is_hidden()
+            assert '#invite=' not in discord_page.url
+            await page.locator('#watch').click()
+            await page.wait_for_function("document.querySelector('#viewer-count').textContent === '1'")
+            await discord_page.locator('#watch').click()
+            for viewer in (page, discord_page):
+                await viewer.wait_for_function("document.querySelector('#viewer-count').textContent === '2'")
+                assert await viewer.locator('#viewer-list li').all_text_contents() == ['Direct viewer', 'Discord viewer']
+            await discord_context.close()
+            await page.wait_for_function("document.querySelector('#viewer-count').textContent === '1'")
+            assert await page.locator('#viewer-list li').all_text_contents() == ['Direct viewer']
             assert not errors, errors
             result = {'themes': list(colors), 'body_colors': colors,
                       'desktop_and_mobile_overflow': False, 'preferences_persist': True,
@@ -195,6 +254,7 @@ async def main():
                       'live_video_and_audio_continue': True, 'same_media_websocket': True,
                       'playback_labels_outside_video': True, 'fullscreen_has_no_labels': True,
                       'password_prompt': True, 'wrong_password_rejected': True, 'discord_bypass': True,
+                      'shared_viewer_roster': True, 'phone_rotation_keeps_playback': True,
                       'page_errors': errors}
             (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
             print(json.dumps(result, indent=2), flush=True)
