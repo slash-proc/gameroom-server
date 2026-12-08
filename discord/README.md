@@ -52,6 +52,13 @@ No sibling checkout or named build context is required. The package remains inde
 testable. Direct Python and standalone HTTP-service modes below are retained
 for existing deployments and development.
 
+## Discord icon
+
+Upload [the Gameroom PNG](../web/icon.png) in the
+[Discord Developer Portal](https://discord.com/developers/applications).
+Set the application icon under **General Information** and the bot avatar
+under **Bot** for the image next to messages.
+
 ## Register Discord commands
 
 For the embedded bot, set the server's `DISCORD_BOT_TOKEN` and

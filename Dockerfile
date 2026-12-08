@@ -21,6 +21,7 @@ RUN --mount=type=bind,source=scripts/install-wasmtime-runtime.py,target=/app/ins
     pip install --no-cache-dir -r requirements.txt && python /app/install-wasmtime-runtime.py
 COPY server ./server
 COPY web ./web
+COPY images/icon.webp ./images/icon.webp
 COPY discord/gameroom_discord_bot ./gameroom_discord_bot
 COPY discord/LICENSE ./licenses/discord-LICENSE
 COPY --from=wasm /src/target/wasm32-unknown-unknown/release/gamestream_core.wasm ./web/core.wasm

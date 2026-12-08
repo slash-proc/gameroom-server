@@ -107,6 +107,21 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mime, 'application/wasm')
         self.assertEqual(body[:4], b'\x00asm')
 
+    async def test_pages_serve_the_gameroom_icon(self):
+        origin = f"https://localhost:{self.port}"
+        async with ClientSession(connector=TCPConnector(ssl=self.tls)) as session:
+            for path in ("/", f'/r/{self.room["id"]}', "/admin"):
+                with self.subTest(path=path):
+                    async with session.get(origin + path) as response:
+                        self.assertEqual(response.status, 200)
+                        page = await response.text()
+                        self.assertIn('rel="icon" type="image/png" sizes="256x256" href="/icon.png"', page)
+                        self.assertIn('rel="apple-touch-icon" href="/icon.png"', page)
+            async with session.get(origin + "/icon.png") as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.content_type, "image/png")
+                self.assertTrue((await response.read()).startswith(b"\x89PNG\r\n\x1a\n"))
+
     async def test_browser_policies_allow_only_the_resources_each_page_uses(self):
         origin = f"https://localhost:{self.port}"
         async with ClientSession(connector=TCPConnector(ssl=self.tls)) as session:

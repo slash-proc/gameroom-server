@@ -95,6 +95,16 @@ runtime archive against a pinned SHA-256 checksum. A direct Python install
 on glibc-based Linux for x86_64 or aarch64 can apply the same patch with
 `python scripts/install-wasmtime-runtime.py` after installing the requirements.
 
+Gameroom icon
+-------------
+
+The original artwork is in `images/icon.webp`. After editing it, regenerate
+the PNG used by the browser and available for Discord uploads.
+
+```sh
+magick images/icon.webp -resize 256x256 -strip -define png:compression-level=9 web/icon.png
+```
+
 Optional in-process Discord
 ---------------------------
 
