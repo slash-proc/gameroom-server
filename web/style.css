@@ -65,7 +65,8 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .watch-column { min-width: 0; }
 .player-card { overflow: hidden; border-radius: 11px; border: 1px solid var(--line); background: var(--player); box-shadow: var(--shadow); }
 .player-stage { display: grid; grid-template: "screen" "status" "controls" / minmax(0, 1fr); }
-.screen { grid-area: screen; width: 100%; position: relative; aspect-ratio: 16 / 9; overflow: hidden; isolation: isolate; background: radial-gradient(ellipse at 50% 45%, var(--stage-center), var(--stage-edge) 75%); color: var(--stage-text); }
+.screen { grid-area: screen; width: 100%; position: relative; aspect-ratio: var(--picture-ratio, 16 / 9); overflow: hidden; isolation: isolate; background: radial-gradient(ellipse at 50% 45%, var(--stage-center), var(--stage-edge) 75%); color: var(--stage-text); }
+.screen.playing:not(:fullscreen) { width: min(100%, calc(max(250px, 100dvh - 155px) * var(--picture-ratio))); justify-self: center; }
 .screen::before, .screen::after { content: ""; position: absolute; pointer-events: none; inset: 0; z-index: -1; }
 .screen::before { background: linear-gradient(90deg, var(--curtain), transparent 22%, transparent 78%, var(--curtain)); opacity: var(--curtain-opacity); }
 :root[data-theme="theater"] .screen::after { background: repeating-linear-gradient(90deg, transparent 0, #00000020 20px, transparent 40px); mask-image: linear-gradient(90deg, #000, transparent 25%, transparent 75%, #000); }
@@ -149,7 +150,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 :root[data-layout="wide"] .watch-layout { grid-template-columns: minmax(0, 1fr); }
 :root[data-layout="wide"] .room-sidebar { max-width: 440px; }
 :root[data-layout="wide"] .viewers-panel { order: -1; }
-:root[data-layout="wide"] .screen:not(:fullscreen) { max-height: calc(100dvh - 155px); min-height: 250px; }
+:root[data-layout="wide"] .screen:not(.playing, :fullscreen) { max-height: calc(100dvh - 155px); min-height: 250px; }
 @media (min-width: 1600px) {
   .watch-layout { grid-template-columns: minmax(0, 1fr) 340px; gap: 30px; }
   .room-card { padding: 25px; }
@@ -196,7 +197,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
   .room-sidebar { max-width: none; }
   .room-card { padding: 19px; }
   .panel-heading { padding-bottom: 15px; margin-bottom: 18px; }
-  :root[data-layout="wide"] .screen:not(:fullscreen) { min-height: 0; }
+  :root[data-layout="wide"] .screen:not(.playing, :fullscreen) { min-height: 0; }
 }
 @media (pointer: coarse) {
   .controls .icon-button { min-width: 44px; width: 44px; height: 44px; }
@@ -282,7 +283,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
   .watch-page:has(.screen.playing) .topbar { order: 1; }
   .watch-page:has(.screen.playing) .shell { width: 100%; padding: 0 0 12px; }
   .player-card:has(.screen.playing) { border: 0; border-radius: 0; box-shadow: none; }
-  .watch-layout .player-stage .screen.playing:not(:fullscreen) { height: 100dvh; max-height: none; }
+  .watch-layout .player-stage .screen.playing:not(:fullscreen) { width: 100%; height: 100dvh; max-height: none; }
   .screen.playing:not(:fullscreen) ~ .stage-controls-toggle {
     grid-area: screen;
     display: grid;

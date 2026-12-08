@@ -53,7 +53,9 @@ async def check_phone_playback(browser, watch_url):
         await page.locator('#screen.playing').wait_for()
         await page.evaluate('window.__mobileSocket = window.__fpsSocket')
         screen = page.locator('#screen')
-        assert (await screen.bounding_box())['width'] == portrait['width']
+        bounds = await screen.bounding_box()
+        assert bounds['width'] == portrait['width'], bounds
+        assert abs(bounds['height'] - portrait['width'] * 3 / 4) < 1, bounds
         settings = page.locator('#playback-settings-toggle')
         assert await page.locator('#playback-fps').is_hidden()
         await settings.tap()
@@ -181,7 +183,8 @@ async def main():
             await page.locator('#theater-mode').click()
 
             # Appearance changes must not reconnect media or reset audio.
-            publisher = asyncio.create_task(publish(f'wss://localhost:{port}/ingest/{room["id"]}', directory / 'tls/localhost.crt', token))
+            publisher = asyncio.create_task(publish(f'wss://localhost:{port}/ingest/{room["id"]}',
+                                                    directory / 'tls/localhost.crt', token, height=240))
             try:
                 async with asyncio.timeout(10):
                     while application.info is None:
@@ -191,6 +194,8 @@ async def main():
                 await page.locator('#viewer-name').fill('Direct viewer')
                 await page.locator('#watch').click()
                 await wait_for_condition(page, "document.getElementById('screen').classList.contains('playing')", timeout=20000)
+                bounds = await page.locator('#screen').bounding_box()
+                assert abs(bounds['width'] - bounds['height'] * 4 / 3) < 1, bounds
                 await playback_labels_clear_of_video(page)
                 await page.locator('#fullscreen').click()
                 await wait_for_condition(page, "document.fullscreenElement?.id === 'screen'")
@@ -211,6 +216,8 @@ async def main():
                 for theme in ('light', 'dark', 'classic', 'theater'):
                     await page.locator('#theme-select').select_option(theme)
                     await page.locator('#theater-mode').click()
+                    bounds = await page.locator('#screen').bounding_box()
+                    assert abs(bounds['width'] - bounds['height'] * 4 / 3) < 1, bounds
                     await asyncio.sleep(0.15)
                 await asyncio.sleep(0.5)
                 after = await snapshot(page)

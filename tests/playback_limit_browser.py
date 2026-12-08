@@ -66,12 +66,12 @@ window.WebSocket = class extends NativeWebSocket {
 """
 
 
-async def publish(uri, certificate, device, fps=60):
+async def publish(uri, certificate, device, fps=60, *, width=320, height=180):
     tls = ssl.create_default_context(cafile=str(certificate))
     async with connect(uri, ssl=tls, proxy=None, compression=None,
                        additional_headers=await grant_headers(uri, tls, device)) as socket:
-        await socket.send(source_info('Playback limit validation', 320, 180, fps))
-        async for record in demo_packets(320, 180, fps):
+        await socket.send(source_info('Playback limit validation', width, height, fps))
+        async for record in demo_packets(width, height, fps):
             await socket.send(record)
 
 

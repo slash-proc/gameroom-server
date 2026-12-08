@@ -77,6 +77,7 @@ checkViewerAccess();
 const canvas = $('video');
 const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
 const nativeVideo = $('native-video');
+const screen = $('screen');
 const useNativePlayback = !window.VideoDecoder || !window.AudioDecoder;
 canvas.hidden = useNativePlayback;
 const stageControls = $('stage-controls-toggle');
@@ -252,7 +253,8 @@ function resetDecoders() {
 }
 
 function idle(title = '') {
-  $('screen').classList.remove('playing');
+  screen.classList.remove('playing');
+  screen.style.removeProperty('--picture-ratio');
   stageControls.setAttribute('aria-expanded', 'false');
   $('waiting').hidden = false;
   $('waiting-title').textContent = title;
@@ -262,17 +264,24 @@ function idle(title = '') {
 }
 
 function showPlaying(width, height) {
-  if ($('screen').classList.contains('playing') && $('picture-size').textContent === `${width} × ${height}`) return;
-  $('screen').classList.add('playing');
+  if (!width || !height) return;
+  const pictureSize = `${width} × ${height}`;
+  if (screen.classList.contains('playing') && $('picture-size').textContent === pictureSize) return;
+  screen.style.setProperty('--picture-ratio', width / height);
+  screen.classList.add('playing');
   $('waiting').hidden = true;
   $('stream-badge').classList.add('active');
   $('stream-badge').innerHTML = '<span class="dot"></span> Live';
-  $('picture-size').textContent = `${width} × ${height}`;
+  $('picture-size').textContent = pictureSize;
   $('playback-status').textContent = 'Playing';
 }
 
-nativeVideo.addEventListener('playing', () => {
+function showNativePicture() {
   if (nativePlayback) showPlaying(nativeVideo.videoWidth, nativeVideo.videoHeight);
+}
+nativeVideo.addEventListener('playing', showNativePicture);
+nativeVideo.addEventListener('resize', () => {
+  if (screen.classList.contains('playing')) showNativePicture();
 });
 nativeVideo.addEventListener('error', () => {
   if (!nativePlayback || !nativeVideo.error) return;
@@ -602,7 +611,6 @@ $('volume').addEventListener('input', event => {
   updateVolume();
   if (!muted) resumeSound();
 });
-const screen = $('screen');
 const fullscreen = $('fullscreen');
 const settingsToggle = $('playback-settings-toggle');
 function toggleDisclosure(button) {

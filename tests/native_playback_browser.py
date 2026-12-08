@@ -30,7 +30,7 @@ async def message(socket, kind, value, field):
 
 
 @asynccontextmanager
-async def capture(control, address, tls, device, directory, include_audio):
+async def capture(control, address, tls, device, directory, include_audio, *, width=320, height=180):
     await control.send(json.dumps({"type": "action", "action": "start", "stream_password": PASSWORD}))
     command = await message(control, "command", "start", "action")
     uri = f'{address}/ingest/{command["room_id"]}'
@@ -38,8 +38,8 @@ async def capture(control, address, tls, device, directory, include_audio):
         keyframes = asyncio.Event()
 
         async def send():
-            await ingest.send(source_info("Native playback validation", 320, 180, 30))
-            async for record in demo_packets(320, 180, 30, work=directory, include_audio=include_audio,
+            await ingest.send(source_info("Native playback validation", width, height, 30))
+            async for record in demo_packets(width, height, 30, work=directory, include_audio=include_audio,
                                              keyframe_requests=keyframes):
                 await ingest.send(record)
 
@@ -99,9 +99,13 @@ async def playback_page(browser, control, address, tls, device, directory):
             await control.send('{"type":"action","action":"stop"}')
             await page.get_by_text("Source offline", exact=True).wait_for(timeout=5000)
             assert await video.is_hidden()
-        async with capture(control, address, tls, device, directory, False) as restart_url:
+        await page.set_viewport_size({"width": 390, "height": 844})
+        async with capture(control, address, tls, device, directory, False, width=180, height=320) as restart_url:
             assert restart_url == watch_url
             await wait_for_condition(page, "document.querySelector('#native-video').currentTime > 0.4", timeout=15000)
+            assert await page.locator("#picture-size").text_content() == "180 × 320"
+            bounds = await page.locator("#screen").bounding_box()
+            assert abs(bounds["width"] - bounds["height"] * 9 / 16) < 1, bounds
             assert await page.evaluate("window.viewerSocket === window.originalViewerSocket")
             assert await page.locator("#error").is_hidden(), await page.locator("#error").text_content()
             assert not errors, errors
