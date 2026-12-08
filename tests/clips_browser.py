@@ -189,7 +189,7 @@ async def main(codecs):
     with tempfile.TemporaryDirectory(dir=artifacts) as temporary:
         directory = Path(temporary)
         os.environ.update(CONTROL_DIRECTORY=str(directory / "control"), DISCORD_ENABLED="false",
-                          LEGACY_VIEWER_ENABLED="0", PUBLIC_URL="", TLS_ENABLED="1")
+                          PUBLIC_URL="", TLS_ENABLED="1")
         server = await Broadcast().start("127.0.0.1", 0, directory / "tls")
         origin = f"https://localhost:{server.sockets[0].getsockname()[1]}"
         tls = ssl.create_default_context(cafile=str(directory / "tls/localhost.crt"))

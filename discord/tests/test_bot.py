@@ -15,9 +15,9 @@ from gameroom_discord_bot.http import create_app, interaction_handler, valid_sig
 from gameroom_discord_bot.transport import Response
 
 
-def interaction(name="stream", identifier="1", user="42"):
+def interaction(name="gameroom", identifier="1", user="42"):
     return {"id": identifier, "application_id": "123", "token": "test-interaction-token", "type": 2,
-            "channel_id": "1234", "member": {"user": {"id": user}}, "data": {"name": name}}
+            "channel_id": "1234", "guild_id": "6789", "member": {"user": {"id": user}}, "data": {"name": name}}
 
 
 class MockTransport:
@@ -34,153 +34,87 @@ class MockTransport:
 class BotTests(unittest.IsolatedAsyncioTestCase):
     def mock(self, handler):
         transport = MockTransport(handler)
-        async def pause(seconds):
-            await asyncio.sleep(0)
-        bot = GameroomBot("https://gameroom.test", "bot-secret", "123", transport, pause=pause)
+        bot = GameroomBot("https://gameroom.test", "bot-secret", "123", transport)
         self.addAsyncCleanup(bot.close)
         return bot, transport.calls
 
-    async def test_stream_stays_quiet_then_posts_a_public_watch_link(self):
-        polls = 0
+    async def test_gameroom_only_uses_verified_context_and_never_starts_capture(self):
         def handler(call):
-            nonlocal polls
-            if call["url"].endswith("/api/discord/stream"):
-                return {"room_id": "room-1", "status": "starting"}
-            if "/api/rooms/" in call["url"]:
-                polls += 1
-                return {"status": "starting"} if polls == 1 else {"status": "live"}
-            if "discord.com" in call["url"]:
-                self.assertEqual(polls, 2, "Stay quiet until the stream is live")
+            if call["url"].endswith("/api/discord/pairing"):
+                return {"status": "paired", "device_id": "e" * 32, "name": "Presenter",
+                        "connected": False, "expires_at": 2000000000}
             return {}
-        bot, calls = self.mock(handler)
-        self.assertEqual(await bot.handle(interaction()), {"type": 5, "data": {"flags": 64}})
-        await bot.idle()
-        start = next(call for call in calls if call["url"].endswith("/api/discord/stream"))
-        self.assertEqual(start["body"], {"user_id": "42"})
-        self.assertEqual(start["headers"]["Authorization"], "Bearer bot-secret")
-        public = next(call for call in calls if "discord.com" in call["url"] and call["method"] == "POST")
-        self.assertEqual(public["body"]["flags"], 0)
-        self.assertEqual(public["body"]["components"], [{"type": 1, "components": [{
-            "type": 2, "style": 1, "label": "Watch stream", "custom_id": "watch:room-1:0:1234"
-        }]}])
-        self.assertEqual(public["body"]["allowed_mentions"], {"parse": []})
-        self.assertNotIn("Authorization", public["headers"], "Never send the service token to Discord")
-        self.assertTrue(any(call["method"] == "PATCH" for call in calls[:calls.index(public)]))
 
-    async def test_stream_ignores_old_preset_options_and_replays_cannot_start_twice(self):
-        stream = next(command for command in COMMANDS if command["name"] == "stream")
-        self.assertNotIn("options", stream)
-        def handler(call):
-            if "/api/discord/stream" in call["url"]:
-                return {"room_id": "room-1"}
-            if "/api/rooms/" in call["url"]:
-                return {"status": "live"}
-            return {}
         bot, calls = self.mock(handler)
         request = interaction()
-        request["data"]["options"] = [{"name": "preset", "value": "Movie night"}]
+        request["data"]["options"] = [{"name": "user_id", "value": "attacker"}]
+        self.assertEqual(await bot.handle(request), {"type": 5, "data": {"flags": 64}})
         await bot.handle(request)
-        repeat = await bot.handle(request)
         await bot.idle()
-        self.assertEqual(repeat["type"], 4)
-        starts = [call for call in calls if "/api/discord/stream" in call["url"]]
-        self.assertEqual(len(starts), 1)
-        self.assertEqual(starts[0]["body"], {"user_id": "42"})
+        self.assertEqual([command["name"] for command in COMMANDS], ["gameroom"])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["body"], {"user_id": "42", "guild_id": "6789", "channel_id": "1234", "username": None})
+        self.assertTrue(calls[0]["url"].endswith("/api/discord/pairing"))
+        self.assertEqual(calls[1]["method"], "PATCH")
+        self.assertIn("Offline", calls[1]["body"]["content"])
+        button = calls[1]["body"]["components"][0]["components"][0]
+        self.assertEqual(button["label"], "Pair again")
+        self.assertEqual(button["custom_id"], "pair:42:" + "e" * 32)
 
-    async def test_announcement_is_removed_after_capture_restarts_in_same_room(self):
-        bot, calls = self.mock(lambda call: Response(204, {}) if call["method"] == "DELETE"
-                               else {"status": "live", "capture_epoch": 1})
-        url = "https://discord.com/api/v10/channels/1234/messages/5678"
-        with patch("gameroom_discord_bot.app.ANNOUNCEMENT_POLL_SECONDS", 0):
-            await asyncio.wait_for(bot.watch_announcement("/api/rooms/room-1?user_id=42", url, None, None, 0), 1)
-        self.assertEqual([(call["method"], call["url"]) for call in calls],
-                         [("GET", "https://gameroom.test/api/rooms/room-1?user_id=42"), ("DELETE", url)])
-
-    async def test_enrollment_timeout_clears_the_private_token(self):
+    async def test_pair_again_validates_owner_and_replaces_only_the_named_device(self):
         def handler(call):
-            if call["url"].endswith("/api/discord/stream"):
-                return {"status": "enrollment_required", "server_url": "https://watch.test", "enrollment_id": "invitation-1",
-                        "enrollment_token": "fixture-token", "expires_at": 123456}
-            if call["url"].endswith("/api/discord/enrollment-status"):
-                self.assertEqual(call["body"]["enrollment_id"], "invitation-1")
-                raise TimeoutError
+            if call["url"].endswith("/api/discord/pairing"):
+                return {"status": "enrollment_required", "server_url": "https://gameroom.test",
+                        "enrollment_token": "fixture-pairing-token", "expires_at": 2000000000}
             return {}
 
         bot, calls = self.mock(handler)
-        self.assertEqual(await bot.handle(interaction()), {"type": 5, "data": {"flags": 64}})
+        custom_id = "pair:42:" + "f" * 32
+        denied = {**interaction(identifier="1", user="43"), "type": 3, "data": {"custom_id": custom_id}}
+        self.assertEqual((await bot.handle(denied))["data"]["flags"], 64)
+        self.assertEqual(calls, [])
+        allowed = {**interaction(identifier="2"), "type": 3, "data": {"custom_id": custom_id}}
+        self.assertEqual(await bot.handle(allowed), {"type": 5, "data": {"flags": 64}})
         await bot.idle()
-        replies = [call for call in calls if "discord.com" in call["url"]]
-        self.assertEqual([call["method"] for call in replies], ["PATCH", "PATCH"])
-        for reply in replies:
-            self.assertTrue(reply["url"].endswith("/messages/@original"))
-        instructions = replies[0]["body"]["content"]
-        self.assertIn("**Server URL**\n```\nhttps://watch.test\n```\n", instructions)
-        self.assertIn("**Token**\n```\nfixture-token\n```\n", instructions)
-        self.assertIn("select **Connect**.", instructions)
-        self.assertIn("select **Start stream**.", instructions)
-        self.assertIn("Run `/stream` again for a new token.", replies[1]["body"]["content"])
-        self.assertNotIn("fixture-token", replies[1]["body"]["content"])
+        self.assertEqual(calls[0]["body"]["replace_device_id"], "f" * 32)
+        self.assertIn("fixture-pairing-token", calls[1]["body"]["content"])
+        self.assertEqual(calls[1]["method"], "PATCH")
+        for idx, name in enumerate(("stream", "stopstream", "linkrelay"), start=3):
+            self.assertEqual((await bot.handle(interaction(name, str(idx))))["data"]["flags"], 64)
+        self.assertEqual(len(calls), 2)
 
-    async def test_enrollment_reply_is_removed_if_presenter_disconnects_before_capture(self):
-        connections = iter((False, True, False))
-
-        def handler(call):
-            if call["url"].endswith("/api/discord/stream"):
-                return {"status": "enrollment_required", "server_url": "https://watch.test", "enrollment_id": "invitation-1",
-                        "enrollment_token": "fixture-token", "expires_at": 123456}
-            if call["url"].endswith("/api/discord/enrollment-status"):
-                return {"connected": next(connections)}
-            return Response(204, {}) if call["method"] == "DELETE" else {}
-
-        bot, calls = self.mock(handler)
-        await bot.handle(interaction())
-        await bot.idle()
-        replies = [call for call in calls if "discord.com" in call["url"]]
-        self.assertEqual([call["method"] for call in replies], ["PATCH", "DELETE"])
-        self.assertEqual(replies[0]["url"], replies[1]["url"])
-
-    async def test_link_and_stop_use_verified_owner_and_old_controls_are_inactive(self):
-        bot, calls = self.mock(lambda call: {})
-        link = interaction("linkrelay")
-        link["data"]["options"] = [{"name": "code", "value": "ABCDEF"}, {"name": "user_id", "value": "attacker"}]
-        await bot.handle(link)
-        await bot.handle(interaction("stopstream", "2"))
-        await bot.idle()
-        self.assertEqual(next(call["body"] for call in calls if call["url"].endswith("/api/discord/link")), {"user_id": "42", "code": "ABCDEF"})
-        self.assertEqual(next(call["body"] for call in calls if call["url"].endswith("/api/discord/stop")), {"user_id": "42"})
-        expired = {**interaction("ignored", "3"), "type": 3, "data": {"custom_id": "start:missing"}}
-        self.assertIn("Set stream settings in Gameroom.", (await bot.handle(expired))["data"]["content"])
-
-    async def test_permission_failure_is_private_and_never_publishes(self):
-        bot, calls = self.mock(lambda call: Response(409, {"error": "relay_offline", "message": "Your relay is offline."})
+    async def test_permission_failure_is_private(self):
+        bot, calls = self.mock(lambda call: Response(403, {"error": "wrong_guild",
+                                                          "message": "Enroll from an authorized Discord server"})
                                if "gameroom.test" in call["url"] else {})
         await bot.handle(interaction())
         await bot.idle()
-        self.assertTrue(any(call["method"] == "PATCH" and "offline" in call["body"].get("content", "") for call in calls))
-        self.assertFalse(any(call["method"] == "POST" and "discord.com" in call["url"] for call in calls))
+        self.assertIn("authorized Discord server", calls[-1]["body"]["content"])
+        self.assertEqual(calls[-1]["method"], "PATCH")
 
     async def test_embedded_control_flow_uses_host_service_and_keeps_discord_transport(self):
         api_calls = []
 
         async def local_api(path, body):
             api_calls.append((path, body))
-            if path == "/api/discord/stream":
-                return Response(202, {"room_id": "embedded-room", "status": "starting"})
-            return Response(200, {"status": "live"})
+            return Response(200, {"status": "paired", "device_id": "a" * 32, "name": "Presenter",
+                                  "connected": True, "expires_at": 2000000000})
 
         def replies(call):
-            self.assertTrue(call["url"].startswith("https://discord.com/api/"), "No loopback HTTP request is needed for embedded controls")
+            self.assertTrue(call["url"].startswith("https://discord.com/api/"))
             self.assertNotIn("Authorization", call["headers"])
-            return Response(204, {}) if call["method"] == "DELETE" else {}
+            return {}
 
         transport = MockTransport(replies)
         bot = GameroomBot("", "", "123", transport, api_handler=local_api)
         self.addAsyncCleanup(bot.close)
         self.assertEqual(await bot.handle(interaction()), {"type": 5, "data": {"flags": 64}})
         await bot.idle()
-        self.assertEqual(api_calls, [("/api/discord/stream", {"user_id": "42"}),
-                                     ("/api/rooms/embedded-room?user_id=42", None)])
-        self.assertTrue(any(call["method"] == "POST" for call in transport.calls), "A live room still produces its Discord followup")
+        self.assertEqual(api_calls, [("/api/discord/pairing", {
+            "user_id": "42", "guild_id": "6789", "channel_id": "1234", "username": None,
+        })])
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(transport.calls[0]["method"], "PATCH")
 
     async def test_idle_and_close_clear_jobs_without_waiting_for_done_callbacks(self):
         bot, _ = self.mock(lambda call: {})

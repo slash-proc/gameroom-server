@@ -1,7 +1,6 @@
 """One TLS listener for HTTP control APIs and the existing binary WSS transport."""
 import asyncio
 import contextlib
-import hmac
 import json
 import logging
 import os
@@ -64,9 +63,6 @@ class HttpServer:
         self.viewer_access = ViewerAccess()
         self.client_address = ClientAddress(os.environ.get("TRUSTED_PROXY_NETWORKS", ""))
         self.admin = Admin(self.hub, self.client_address)
-        self.legacy_enabled = os.environ.get("LEGACY_VIEWER_ENABLED", "0").lower() in ("1", "true", "yes")
-        if self.legacy_enabled and (not broadcast.token or broadcast.token == "local-example-relay"):
-            raise ValueError("Set a private RELAY_TOKEN before enabling legacy ingest")
         broadcast.control = self.hub
         self.websockets = set()
         self.shutdown = None
@@ -219,14 +215,6 @@ class HttpServer:
             response.headers.pop("Content-Length", None)
             return response
         if upgrade:
-            if path in ("/watch", "/ingest") and not self.legacy_enabled:
-                raise ApiError(404, "legacy_disabled", "Use a tokenized room link and an enrolled relay")
-            if path == "/ingest":
-                if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), f"Bearer {self.broadcast.token}".encode()):
-                    raise ApiError(401, "relay_token_required", "Relay token required")
-                return await self.socket(request, self.broadcast.ingest)
-            if path == "/watch":
-                raise ApiError(410, "room_required", "Open a password-protected stream link")
             raise ApiError(404, "not_found", "Not found")
         if path == "/status":
             raise ApiError(401, "room_required", "Open a stream link")

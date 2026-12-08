@@ -17,6 +17,7 @@ from playwright.async_api import async_playwright
 from websockets.asyncio.client import connect
 
 from server.app import Broadcast
+from tests.presenter_fixture import grant_headers
 from tests.media import demo_packets, source_info
 
 
@@ -64,10 +65,10 @@ window.WebSocket = class extends NativeWebSocket {
 """
 
 
-async def publish(uri, certificate, token='fps-browser-test', fps=60):
+async def publish(uri, certificate, device, fps=60):
     tls = ssl.create_default_context(cafile=str(certificate))
     async with connect(uri, ssl=tls, proxy=None, compression=None,
-                       additional_headers={'Authorization': f'Bearer {token}'}) as socket:
+                       additional_headers=await grant_headers(uri, tls, device)) as socket:
         await socket.send(source_info('Playback limit validation', 320, 180, fps))
         async for record in demo_packets(320, 180, fps):
             await socket.send(record)
@@ -170,8 +171,8 @@ async def main():
     from tests.viewer_fixture import create_room, unlock
     directory = Path('/app/build/browser/playback-limit')
     directory.mkdir(parents=True, exist_ok=True)
-    os.environ.update(CONTROL_DIRECTORY=str(directory / 'control'), LEGACY_VIEWER_ENABLED='1', DISCORD_ENABLED='false')
-    application = Broadcast('fps-browser-test')
+    os.environ.update(CONTROL_DIRECTORY=str(directory / 'control'), DISCORD_ENABLED='false')
+    application = Broadcast()
     server = await application.start('127.0.0.1', 0, directory / 'tls')
     port = server.sockets[0].getsockname()[1]
     room, token = await create_room(server, f'https://localhost:{port}')

@@ -7,31 +7,38 @@ and expiry, then give its one-use token to the presenter owner. The default expi
 is 24 hours; one hour and seven days are also available. Tokens are shown once
 and can be revoked before use. There is no shared enrollment password.
 
-The presenter exchanges that token for its own saved device credentials, so
-reconnecting does not require another invitation. `ADMIN_TOKEN` stays with the
+The presenter exchanges that token and a signed certificate request for its
+own certificate and uses it to reconnect. `ADMIN_TOKEN` stays with the
 server owner and is not accepted as a presenter enrollment token. The admin
 page also lists enrolled presenters and can revoke their access, disconnecting
 their streams. Pending invitations and device identities persist in
-`data/control`; only token hashes are stored. Admin browser sessions expire after
+`data/control`. Only hashes are stored for enrollment and bearer tokens. Admin browser sessions expire after
 one hour and use Secure, HttpOnly cookies. Serve the admin page over HTTPS.
 
-For unattended Discord enrollment, set `DISCORD_ENABLED=true`, the application
-ID/public key, `PUBLIC_URL`, and `DISCORD_GUILD_IDS` as a comma-separated list
-of Discord server IDs. Members invoking `/stream` in an authorized server without
-a ready presenter receive **Server URL** and a private, one-use **Token** valid
-for ten minutes. A saved presenter can connect using its existing credentials.
-They enter those values in Gameroom and select **Connect**. Gameroom fills and
-locks **Name** using their Discord username.
-Redeeming the token also links the presenter to that Discord account. The
-presenter then selects **Start stream** in Gameroom. The bot waits up to ten
-minutes for live video, clears the private setup instructions, and posts a
-**Watch stream** button in the channel where the request was made. Existing
-manually enrolled presenters can use `/linkrelay`. The server uses the legacy
-`DISCORD_GUILD_ID` as a fallback when `DISCORD_GUILD_IDS` is empty.
+To enable Discord pairing, set `DISCORD_ENABLED=true`, the application ID and
+public key, `PUBLIC_URL`, and `DISCORD_GUILD_IDS` as a comma-separated list.
+Run `/gameroom` in an authorized Discord server for a private **Server URL**
+and a one-use **Token** valid for ten minutes. Enter those values in the
+presenter and select **Connect**. Gameroom fills and locks **Name** from
+Discord. The presenter saves its certificate and reconnects when opened.
+New presenter certificates default to five years. Set
+`PRESENTER_CERT_MAX_VALIDITY` to change the server limit, for example
+`PRESENTER_CERT_MAX_VALIDITY="90 days"`. A shorter limit also shortens the
+default. Existing certificates keep their original expiry.
 
-Set `DISCORD_BOT_TOKEN` to sync Discord's commands on startup. The running
-instance checks each server in `DISCORD_GUILD_IDS` and updates its command list
-if it differs from the definitions shipped with that instance.
+Run `/gameroom` to check the pairing or select **Pair again**. Pairing again
+immediately revokes the old presenter. Existing presenter profiles that only
+have a saved token must pair again. For a profile created through `/admin`,
+generate a new enrollment invitation there and enter it in the presenter.
+
+Start and stop capture in the presenter. Use its **Announcement Channel**
+setting to choose an eligible Discord server and channel, or **None**. The
+original pairing channel is preselected when eligible. When video goes live,
+the bot posts **Watch stream** in the selected channel. A same-room settings
+restart keeps that announcement.
+
+Set `DISCORD_BOT_TOKEN` to list eligible channels, publish announcements,
+and sync guild commands when the server starts.
 [Discord setup](discord/README.md#register-discord-commands)
 
 Each stream owner sets **Stream password** in the presenter. The presenter’s
@@ -48,8 +55,7 @@ link. Gameroom sets their Discord name and opens the player without a stream
 password prompt. The web player and presenter show the same live viewer count
 and names. Standalone streaming and password access work without a Discord
 account or integration. The anonymous legacy `/watch` route is disabled.
-Upgrade the presenter alongside the server to set a stream password. Existing
-device enrollment and Sunshine pairing remain valid.
+Upgrade the presenter alongside the server for certificate pairing.
 
 HTTPS control, authenticated WSS ingest, read-only fanout, and the browser player
 for Gameroom. Its single image includes the Discord package in `discord/`;
@@ -143,8 +149,7 @@ docker compose up --build -d server
 
 The listener is available at `https://localhost:18443`. Use a native Gameroom
 client to enroll and start a stream, then open its private viewing link. The root
-page is also served and asks for a stream link. Legacy ingest is off by default.
-Set `LEGACY_VIEWER_ENABLED=1` and a private `RELAY_TOKEN` to use it.
+page is also served and asks for a stream link.
 
 On first startup, `data/control/bootstrap.env` contains the admin token and a
 separate bot service token. TLS certificates, invitations, and device identities are
@@ -186,7 +191,8 @@ docker compose --profile test run --rm --user "$(id -u):$(id -g)" publisher --en
 
 Paste the invitation at the prompt. Open the printed watch link and enter its
 stream password. The room runs while the publisher is connected. On subsequent
-runs, omit `--enroll` to reuse the saved device credentials. Use
+runs, omit `--enroll` to reuse the saved certificate and key. For an old
+token-only publisher profile, enroll with a new `--device-file`. Use
 `--codec h264`, `--codec hevc`, or `--codec av1` to switch the test stream.
 
 To test a deployed server, create a dedicated presenter invitation on that
@@ -215,10 +221,9 @@ docker compose --profile test build browser
 docker compose --profile test run --no-deps --rm browser python tests/clips_browser.py
 ```
 
-The checks cover the actual WASM module, encoded H.264/HEVC/AV1 and Opus,
-TLS/WSS transport, ownership, token separation, saved settings, presets, and
-link revocation. Test fixtures live in `tests/media.py`; they do not import the
-desktop client or its legacy relay.
+The checks cover the WASM module, encoded H.264/HEVC/AV1 and Opus, TLS/WSS
+transport, presenter pairing, viewer links, and revocation. Media fixtures
+live in `tests/media.py` and run independently of the desktop presenter.
 
 The browser check can attach to an already-running source:
 
@@ -296,7 +301,7 @@ Every server image includes Discord support on the same HTTPS listener.
 `DISCORD_ENABLED=false` is the default and needs no Discord credentials.
 Set `DISCORD_ENABLED=true` to enable it.
 
-Discord provides enrollment, stream controls, and links to the browser player.
+Discord provides pairing and links to the browser player.
 Playback runs in the browser. The server does not implement Discord Activities
 or require Activity verification.
 
@@ -319,8 +324,8 @@ control service as the authenticated HTTP API, preserving ownership and stream
 preferences without a loopback HTTP request.
 
 The embedded module needs neither a separate listener nor a bot-to-server
-service token. The optional `DISCORD_BOT_TOKEN` authorizes startup command sync
-for the configured Discord servers.
+service token. `DISCORD_BOT_TOKEN` authorizes startup command sync, channel
+permission checks, and announcements.
 The ordinary `tests` service checks both enabled and disabled operation.
 To disable Discord from the repository root:
 
@@ -329,8 +334,8 @@ DISCORD_ENABLED=false docker compose --env-file discord/.env up -d server
 ```
 
 Changing the flag recreates the server container; no image change is needed.
-Device identities, Discord ownership, and presets remain in the same data
-directory. Active rooms end when the server restarts.
+Device identities, Discord ownership, channel selections, and the presenter
+certificate issuer persist in the control directory. Active rooms end on restart.
 
 ## Kubernetes example
 

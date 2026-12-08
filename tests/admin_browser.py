@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from playwright.async_api import async_playwright
+from tests.presenter_fixture import enrollment_request
 from server.app import Broadcast
 
 
@@ -43,10 +44,11 @@ async def main():
             anonymous = await browser.new_context(ignore_https_errors=True)
             denied = await anonymous.request.get(origin + '/api/admin/enrollments')
             assert denied.status == 401
-            enrolled = await anonymous.request.post(origin + '/api/devices', data={'enrollment_token': token})
+            enrollment, _ = enrollment_request(token)
+            enrolled = await anonymous.request.post(origin + '/api/devices', data=enrollment)
             assert enrolled.status == 201
             device = await enrolled.json()
-            assert device['device_token'] != token
+            assert 'device_token' not in device and device['certificate_pem'].startswith('-----BEGIN CERTIFICATE-----')
             replay = await anonymous.request.post(origin + '/api/devices', data={'enrollment_token': token})
             assert replay.status == 401
             await page.reload(wait_until='networkidle')

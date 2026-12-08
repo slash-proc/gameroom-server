@@ -10,11 +10,12 @@ import secrets
 import ssl
 from urllib.parse import urlsplit
 
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import ClientError
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
 from tests.media import demo_packets, source_info
+from tests.presenter_fixture import enroll, grant_headers
 
 
 LOCAL_SERVER = "https://server:18443"
@@ -28,15 +29,6 @@ def https_origin(value):
             or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
         raise argparse.ArgumentTypeError("Use an HTTPS origin such as https://localhost:18443")
     return f"https://{parsed.netloc}"
-
-
-async def enroll(origin, tls, invite):
-    async with ClientSession(timeout=ClientTimeout(total=15)) as session:
-        async with session.post(origin + "/api/devices", json={"enrollment_token": invite},
-                                ssl=tls, allow_redirects=False) as response:
-            if response.status >= 300:
-                raise ValueError(f"Enrollment failed (HTTP {response.status})")
-            return await response.json()
 
 
 async def media(socket, codec, width, height, fps, work, include_audio, keyframe_requests):
@@ -56,13 +48,11 @@ async def monitor_media(socket, keyframe_requests):
 async def publish(origin, tls, device, codec, password, viewer_origin, work, on_live, include_audio=True,
                   *, keyframes_on_request=False):
     ws = "wss:" + origin.removeprefix("https:")
-    options = dict(ssl=tls, additional_headers={"Authorization": f'Bearer {device["device_token"]}'},
-                   compression=None)
+    options = dict(ssl=tls, compression=None)
     width, height, fps = 640, 360, 30
-    chosen = dict(host="test-publisher", width=width, height=height, fps=fps, bitrate=3000, codec=codec)
-    async with connect(ws + "/control", **options) as control:
-        await control.send(json.dumps(dict(type="hello", device_id=device["device_id"], name=NAME,
-                                           settings=chosen, allow_discord=False)))
+    control_uri = ws + "/control"
+    async with connect(control_uri, **options, additional_headers=await grant_headers(control_uri, tls, device)) as control:
+        await control.send(json.dumps(dict(type="hello", device_id=device["device_id"], protocol_version=2)))
         request_id = secrets.token_hex(8)
         await control.send(json.dumps(dict(type="action", action="start", request_id=request_id,
                                            stream_password=password)))
@@ -74,7 +64,8 @@ async def publish(origin, tls, device, codec, password, viewer_origin, work, on_
                 if message.get("type") == "command" and message.get("request_id") == request_id:
                     room = message["room_id"]
                     break
-        async with connect(f"{ws}/ingest/{room}", **options) as ingest:
+        ingest_uri = f"{ws}/ingest/{room}"
+        async with connect(ingest_uri, **options, additional_headers=await grant_headers(ingest_uri, tls, device)) as ingest:
             async def monitor_room():
                 async with asyncio.timeout(30):
                     while True:
@@ -124,6 +115,8 @@ async def run(args):
         if not state.exists():
             raise ValueError("Run with --enroll and a presenter invitation first")
         device = json.loads(state.read_text())
+        if "certificate_pem" not in device:
+            raise ValueError("This device needs certificate pairing. Enroll with a new --device-file.")
         if device["origin"] != args.server:
             raise ValueError("Device credentials belong to another server. Choose its --device-file.")
     password = secrets.token_urlsafe(12)

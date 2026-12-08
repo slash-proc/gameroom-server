@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from playwright.async_api import async_playwright
 from websockets.asyncio.client import connect
 
+from tests.presenter_fixture import grant_headers
 from tests.media import packet, source_info
 from server.app import Broadcast
 
@@ -45,10 +46,10 @@ def generate(directory):
     return list(zip(frames, [bool(frame['key_frame']) for frame in metadata]))
 
 
-async def publish(uri, certificate, frames, token):
+async def publish(uri, certificate, frames, device):
     context = ssl.create_default_context(cafile=str(certificate))
     async with connect(uri, ssl=context, proxy=None,
-                       additional_headers={'Authorization': f'Bearer {token}'},
+                       additional_headers=await grant_headers(uri, context, device),
                        compression=None) as websocket:
         await websocket.send(source_info('Generated AV1 validation', 320, 180, 30, 'av1', 60000))
         sequence = 0
@@ -184,7 +185,7 @@ async def main():
         await exercise(args.browser, args.url, directory)
         return
     frames = await asyncio.to_thread(generate, directory)
-    application = Broadcast('av1-isolated-test')
+    application = Broadcast()
     server = await application.start('127.0.0.1', 0, directory / 'tls')
     port = server.sockets[0].getsockname()[1]
     from tests.viewer_fixture import create_room

@@ -1,8 +1,12 @@
 # Gameroom Discord bot
 
-A separately maintained Python 3.14 package bundled in the Gameroom server image. Set `DISCORD_ENABLED=true` on the server to enable it. `/stream` starts the caller’s linked presenter using its current settings and posts **Watch stream** when video arrives. `/stopstream` stops capture and keeps the viewing room open until the presenter disconnects.
+A Python 3.14 package bundled in the Gameroom server image. `/gameroom` pairs
+the caller's Discord account with a presenter. The presenter starts and stops
+capture, and the bot posts browser viewing links in the selected Discord channel.
 
-This integration uses Discord’s HTTP interactions endpoint. It verifies Ed25519 signatures against the exact request body and rejects stale requests. The server checks relay ownership and the client’s Allow Discord setting through the same control service in both deployment modes. The standalone bot service token has no role in viewer URLs.
+The interaction endpoint verifies Discord's Ed25519 signatures against the
+exact request body and rejects stale requests. Pairing uses a separate
+presenter certificate issued by Gameroom.
 
 ## Embedded server integration
 
@@ -26,9 +30,8 @@ Enabled runtime configuration requires `DISCORD_APPLICATION_ID` and
 `DISCORD_PUBLIC_KEY`. The feature flag controls whether the module is
 loaded. The server calls its own control service directly, so embedded operation
 does not need `GAMEROOM_URL`, `BOT_CONTROL_TOKEN`, or a bot-specific trusted CA.
-Set `DISCORD_BOT_TOKEN` to enable startup command sync for the configured
-Discord servers. Viewer authorization and the native client's Allow Discord
-preference are checked by the shared control service.
+Set `DISCORD_BOT_TOKEN` for startup command sync, channel eligibility checks,
+and live announcements.
 
 The package exposes these embedding interfaces:
 
@@ -80,37 +83,29 @@ The Compose alternative runs from `discord/`.
 docker compose --profile tools run --rm -e DISCORD_GUILD_ID=SECOND_SERVER_ID register
 ```
 
+## Pairing and watching
+
+1. Run `/gameroom` from an authorized Discord server. Enter the private
+   **Server URL** and one-use **Token** in the presenter and select **Connect**.
+   The presenter saves its certificate and reconnects when opened.
+2. In the presenter, select a Discord server and an **Announcement Channel** or
+   **None**. The channel used for pairing is preselected if the user and bot
+   can still post there. The server verifies access when video goes live.
+3. Start capture in the presenter. The bot posts **Watch stream** in the
+   selected channel. It removes the message when capture stops or the
+   presenter disconnects. A settings restart in the same room keeps the
+   announcement. Disconnect also removes private watch replies
+   while Discord's interaction window is open.
+
+`/gameroom` shows the current pairing and certificate expiry. **Pair again**
+immediately revokes the old presenter and returns a fresh token. All old token-only presenter credentials require re-pairing.
+
+**Watch stream** returns a private, one-use **Open player** link with the
+viewer's Discord name. Direct invite links ask for a nickname and stream
+password. Both links use the same web player.
+[Browser and codec compatibility](../README.md#browser-and-codec-compatibility)
+
 ## Local checks
-
-`/stream` starts a connected linked presenter. If no linked presenter is ready,
-its private reply includes **Server URL** and a one-use **Token** in authorized
-servers. Select **Connect** to reuse a saved profile, or use the new token to
-enroll a presenter again. The Gameroom server allows
-automatic enrollment in the Discord servers listed in `DISCORD_GUILD_IDS`. It
-accepts a comma-separated list and falls back to the legacy `DISCORD_GUILD_ID`.
-The user enters **Server URL** and **Token** in Gameroom and selects **Connect**.
-Redeeming the token fills and locks the presenter **Name** with their Discord
-username.
-Running `/stream` again during enrollment replaces the pending token immediately.
-The server links that device to the Discord caller. After connecting, select
-**Start stream** in Gameroom. The bot waits up to ten minutes for live video,
-clears the private setup instructions, and posts **Watch stream** in the channel
-where `/stream` was requested. `/linkrelay` supports presenters enrolled
-manually through the admin page.
-Click **Watch stream** to receive a private **Open player** link with your
-Discord name attached. The link can be redeemed once within five minutes.
-**Watch stream** is disabled in the private reply. Repeated clicks on the
-channel button return the same pending link or report that you are already
-watching.
-The presenter's generic invite asks for the stream password and a nickname.
-Both links use the same web player. See the [browser and codec compatibility table](../README.md#browser-and-codec-compatibility).
-
-The bot deletes the public watch announcement when capture stops. When the
-presenter disconnects, it also deletes private stream confirmations and watch
-replies for that room while Discord's 15-minute interaction window is open.
-Configure `DISCORD_BOT_TOKEN` and give the bot permission to post in the channel
-to allow public announcement cleanup after that window.
-[Discord interaction documentation](https://docs.discord.com/developers/interactions/receiving-and-responding#followup-messages)
 
 Run the package checks with the existing Compose tooling service:
 
@@ -127,7 +122,8 @@ The local checks use Python's standard `unittest` runner. Runtime dependencies a
 ## Standalone compatibility mode
 
 New deployments use the server's `DISCORD_ENABLED` switch. The following
-commands are for the existing standalone HTTP-service mode.
+commands are for the standalone HTTP interaction handler. Enable Discord on
+the Gameroom server to check announcement permissions and post when video goes live.
 
 ### Run with Python
 
@@ -148,7 +144,7 @@ Export the environment variables listed in `.env.example` before the final comma
 2. Set `GAMEROOM_URL` to the server’s HTTPS origin. For a publicly trusted remote server, the base Compose file requires no neighboring files or external Docker network. For a local self-signed server, use the optional local-server overlay described below; TLS verification stays enabled.
 3. Start `docker compose up --build -d bot`. Put an HTTPS reverse proxy in front of this service, routing `/interactions` to port 18445. Set the public URL ending in `/interactions` as the application’s Interactions Endpoint URL. Discord’s signed PING is supported.
 4. [Register the commands](#register-discord-commands) using `./register` from this directory.
-5. In Gameroom, connect the relay and choose Link Discord. Enter its one-time code with `/linkrelay code:…`. The code expires after five minutes. Run `/stream`.
+5. Run `/gameroom` to pair the presenter.
 
 ### Local server connection
 
@@ -164,7 +160,7 @@ export the public certificate with `docker compose cp server:/app/data/tls/local
 from the server checkout, then set `GAMEROOM_CA_FILE=../build/server-ca.pem`
 in the bot configuration. Override `GAMEROOM_NETWORK` for another server network.
 
-The host port binds to localhost by default. Interaction tokens exist only in process memory for replies. Setup cards expire after ten minutes and can be used only by the caller. Anyone with a posted viewing link can watch until the stream ends, so post in a channel appropriate for that audience. Relinking, new setup after a restart, or a retry after an expired interaction is done with a fresh command.
+The host port binds to localhost by default. Interaction tokens exist only in process memory for replies. Setup cards expire after ten minutes and can be used only by the caller. Run the command again for a replacement token if the invitation expires.
 
 ### Temporary HTTPS for a standalone Discord test
 
@@ -191,29 +187,11 @@ Use a stable HTTPS hostname for ongoing deployment; the quick URL is intended fo
 
 ## Server contract
 
-Requests use `Authorization: Bearer BOT_CONTROL_TOKEN`:
+The standalone handler uses `Authorization: Bearer BOT_CONTROL_TOKEN` for the
+HTTP endpoints listed in [PROTOCOL.md](../PROTOCOL.md#discord-service). An
+embedded handler invokes the same service directly. The automatic announcement
+runs in the server so it can observe presenter capture and room state.
 
-| Endpoint | Body / query | Result |
-| --- | --- | --- |
-| `POST /api/discord/link` | `{user_id, code}` | Links the caller to the code’s relay |
-| `POST /api/discord/stream` | `{user_id,guild_id?,username?}` | `202 {room_id,status,capture_epoch}` for a connected presenter |
-| `POST /api/discord/enrollment-status` | `{user_id,guild_id,enrollment_id}` | Connection and live stream status for the invitation's presenter |
-| `POST /api/discord/watch` | `{room_id,user_id,guild_id,channel_id,nickname,capture_epoch?}` | `{watch_url}` or `{status:"already_watching"}` |
-| `POST /api/discord/room-status` | `{room_id}` | `{status}` for an open room or `404 room_not_found` once it closes |
-| `GET /api/rooms/<room_id>` | `?user_id=...` | `{room_id,status,capture_epoch,error?}` |
-| `POST /api/discord/stop` | `{user_id}` | Stops capture in the caller’s room |
-
-The server uses the connected presenter's current capture settings. Failures use
-`{error,message}`. For an already linked presenter, the bot waits up to 60
-seconds for video before privately reporting a timeout.
-
-Live setup requires the configured Discord application, server installation,
-and a publicly reachable interaction endpoint. Local checks do not replace testing
-`/linkrelay`, `/stream`, and `/stopstream` with your own Discord account.
-
-For this workspace's local test instance, connection results are recorded in
-`build/discord-connection.json` after setup. That file contains public IDs and
-the webhook address, never the bot token. The temporary tunnel must stay running;
-recreating it can require updating the application's interaction endpoint.
-
-Protocol reference: [Discord interaction verification and responses](https://github.com/discord/discord-api-docs/blob/main/developers/interactions/receiving-and-responding.mdx).
+Live setup requires a configured Discord application, server installation, and
+a publicly reachable interaction endpoint. Local checks use mocked Discord
+requests. [Discord interaction verification and responses](https://docs.discord.com/developers/interactions/receiving-and-responding)

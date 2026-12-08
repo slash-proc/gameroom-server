@@ -33,7 +33,7 @@ def attach_discord(app: web.Application, hub):
     async def local_api(path, body=None):
         try:
             result = await hub.discord_api(path, body)
-            return Response(202 if path == "/api/discord/stream" else 200, result)
+            return Response(200, result)
         except ApiError as error:
             return Response(error.status, {"error": error.code, "message": error.message, **error.extra})
 
@@ -43,6 +43,7 @@ def attach_discord(app: web.Application, hub):
             transport = HttpTransport(session)
             integration.bot = GameroomBot("", "", config.application_id, transport,
                                           api_handler=local_api, bot_token=bot_token)
+            hub.discord_bot = integration.bot
             sync = None
             missing = []
             if not bot_token:
@@ -62,6 +63,7 @@ def attach_discord(app: web.Application, hub):
                     sync.cancel()
                     await asyncio.gather(sync, return_exceptions=True)
                 await integration.bot.close()
+                hub.discord_bot = None
 
     app.cleanup_ctx.append(runtime)
     app.router.add_post("/discord/interactions", interaction_handler(config.public_key, lambda: integration.bot))

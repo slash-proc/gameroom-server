@@ -1,4 +1,4 @@
-# GameStream WSS relay protocol, version 1
+# Gameroom relay protocol
 
 GSW1 means **GameStream wrapper v1**: Gameroom's framing for assembled,
 compressed media, rather than a new video codec or the full GameStream session.
@@ -10,15 +10,13 @@ re-encode video. Codec, resolution, frame rate, and bitrate are selected by the
 publishing client and advertised in its source description. All viewers of a
 room receive that same upstream format.
 
-This document is the canonical version 1 contract between independently built
-Gameroom clients, servers, and bots. `GSW1` and its version byte identify the
-binary media contract. The HTTP paths and JSON message types below are the
-current v1 control contract; adding optional fields is compatible, while an
-incompatible change requires a new version with explicit compatibility support.
+This document is the canonical contract between independently built Gameroom
+clients, servers, and bots. The media format remains version 1. Presenter control
+uses version 2 as specified below.
 
-Both network legs are TLS WebSockets. An enrolled relay opens `/control` using
-its device bearer token and publishes media to `/ingest/<room>` using the same
-token. Only the room's owning device can publish. Viewers open `/watch/<room>`
+The presenter opens `/control` and publishes media to `/ingest/<room>` over TLS
+WebSockets. Only the owning device can publish to its room. All presenters use
+one-time grants derived from certificate proof. Viewers open `/watch/<room>`
 with subprotocols `gameroom` and `token.<viewing-secret>`; the server selects
 `gameroom`, never the secret-bearing protocol. The older `screenroom` protocol
 is retained as a compatibility alias. Viewer sockets accept no application
@@ -31,8 +29,7 @@ require a stream password grant. Stopping capture keeps the room, its viewing
 link, and its viewer connections. The viewer receives `{type:"offline"}` until
 capture resumes. Presenter disconnect or access revocation closes the room.
 
-The optional compatibility route `/ingest` uses a shared `RELAY_TOKEN`.
-Anonymous `/watch` is disabled regardless of that compatibility setting.
+Publishing and viewing both use room-scoped WebSocket paths.
 
 ## Viewing passwords
 
@@ -40,14 +37,14 @@ The owner supplies `stream_password` in `hello` and local `start`/`settings`
 actions over the device-authenticated WSS control channel. It is separate from
 codec settings/presets. The server persists a salted scrypt hash per device and
 copies it into new rooms. Empty passwords block ordinary viewing; local starts
-require a password. Discord can still start a stream without one.
+require a stream password.
 
 `GET /api/viewer/<room>` with the viewing bearer token returns
 `{authenticated,password_configured}`. `POST` to the same endpoint with JSON
 `{password}` checks the password and grants a Secure, HttpOnly, SameSite=Strict
 cookie scoped to that room's identity. Ordinary status and WSS requests require
 both the viewing token and this cookie. Grants expire after 12 hours and become
-invalid after a password change, room stop, disconnect, or server restart.
+invalid after a password change, presenter disconnect, or server restart.
 Password changes also close existing viewers. Public HTTPS is required.
 
 The generic link in device state opens the nickname and password flow. Direct
@@ -68,14 +65,9 @@ redeemed grant.
 ## Identity and controls
 
 The server owner signs into `/admin` with `ADMIN_TOKEN` and creates a named,
-one-use invitation. The presenter sends `POST /api/devices` with JSON
-`{enrollment_token}` and receives `{device_id,device_token}`. The invitation is
-consumed atomically and expires by default after 24 hours. An administrator can
-choose 300 to 604800 seconds. Invites and device credentials persist as hashes.
-The `password` JSON field remains an alias for generated invitation tokens so
-older presenters can redeem them. Admin tokens and shared enrollment passwords
-are never accepted at this endpoint. Each enrolled device reconnects using its
-own saved device token. Existing enrolled devices remain valid after upgrading.
+one-use invitation. The presenter redeems it with a signed CSR and receives a
+certificate. Admin invitations expire in 24 hours by default. An administrator
+can choose 300 to 604800 seconds. Only the invitation hash is stored.
 
 Admin endpoints use a one-hour Secure, HttpOnly, SameSite=Strict session cookie
 under `/api/admin`, or an admin bearer token for operator tools. Mutating requests
@@ -95,87 +87,134 @@ require `X-Gameroom-Admin: 1`; cross-origin requests are rejected.
 The admin token is only for the server owner. Bot service and viewing tokens do
 not authorize admin operations. Admin credentials never enter the presenter.
 
-`POST /api/discord/stream` accepts the verified interaction's `guild_id` and
-the presenter's Discord `username`. A caller
-without a ready presenter can enroll from a guild listed in
-`DISCORD_GUILD_IDS` and a configured `PUBLIC_URL`. The server falls back to
-`DISCORD_GUILD_ID` for single-guild setups. The response is
-`{status:"enrollment_required",enrollment_id,enrollment_token,expires_at,server_url,can_reconnect}`. The
-invitation is valid for ten minutes and is bound to the Discord caller; consuming
-it links the new device automatically. For a Discord-managed name, the
-enrollment response adds `{name,name_locked:true}`. It requires no admin approval. The bot
-delivers it by editing an ephemeral response, never a public channel message.
-`POST /api/discord/enrollment-status` with `{user_id,guild_id,enrollment_id}`
-returns `{connected}` and adds `{room_id,status}` when that
-invitation's presenter is live. When `can_reconnect` is true, the invitation
-also follows the existing linked presenter, and its unused token is revoked
-when that presenter goes live. The bot waits up to ten minutes while the
-presenter connects and starts the stream in Gameroom. Once video is live, the
-bot replaces the private setup reply and posts a public watch link in the
-originating channel. These endpoints use the trusted bot service boundary.
-
-The relay's first `/control` message is:
-
-```json
-{"type":"hello","device_id":"device-id","name":"My PC","settings":{"host":"192.168.1.10","app_id":null,"width":3840,"height":2160,"fps":120,"bitrate":60000,"codec":"av1"},"saved":true,"presets":[],"allow_discord":true}
-```
-
-Settings use integer pixels, frames per second, and kbps. Codecs are `h264`,
-`hevc`, or `av1`; application ID is an integer or null. Presets are
-`{name,settings}` records. Repeated `hello` messages synchronize preferences
-without replacing a live room.
-
-Local controls are
-`{type:"action",request_id,action,settings?,save_settings?,stream_password?}` where `action` is
-`start`, `settings`, `stop`, or `link`. The server sends capture commands back as
-`{type:"command",request_id,action,room_id?,settings?,save_settings?}`. The relay
-reports `{type:"result",request_id,ok,error?}`; only a failure matching the latest
-capture command can affect current room state. A link action returns
-`{type:"link",code,expires_in:300}` with a one-use Discord linking code.
+### Room state and viewer roster
 
 State messages are `{type:"state",room_id?,status,watch_url?,error?}`. A stream
-is `live` only after a valid video keyframe arrives; only then is its viewing
-link advertised. Applying new settings restarts capture in the same room and
-retains the viewing link and viewer connection. An explicit stop returns
-the presenter to `stopped` and keeps the room available for the next start.
-The Discord API reports `offline` and increments `capture_epoch` so the bot can
-remove the announcement for the preceding capture.
+becomes `live` after the first valid video keyframe. Its viewing link is then
+included in state. Applying new settings restarts capture in the same room and
+retains the viewing link, viewer connections, and Discord watch announcement.
+An explicit stop returns the
+presenter to `stopped` and keeps the room available for the next start.
 
-On the owning presenter's control socket, the server sends full roster
-snapshots as `{type:"viewers",room_id,viewers:["Nickname","Discord name"]}` after
-room state and as viewers join or leave. Each active connection contributes
-one entry, including when names are identical. The player displays this same
-roster through its authenticated room status refresh. Presenters clear their
-roster on stream stop or control disconnect.
+The server sends roster snapshots to the presenter as
+`{type:"viewers",room_id,viewers:["Nickname","Discord name"]}` after room state
+and as viewers join or leave. Each connection contributes one entry. The player
+shows the same roster through authenticated room status.
 
-The initial `connected` frame includes `name` and `name_locked`. A linked
-presenter that starts from Discord can receive
-`{type:"presenter_name",name,name_locked:true}` when the server applies the
-verified username. A locked name replaces the local editor value and remains
-read-only.
+### Discord service
 
-The separate Discord bot authenticates with `BOT_CONTROL_TOKEN`:
+The optional embedded bot receives signed interactions at
+`/discord/interactions`. It calls the control service directly. An external
+interaction handler can use the same API with `BOT_CONTROL_TOKEN`.
 
-| Request | JSON body / query |
+| Request | JSON body |
 | --- | --- |
-| `POST /api/discord/link` | `{user_id,code}` |
-| `POST /api/discord/stream` | `{user_id,guild_id?,username?}` |
-| `POST /api/discord/watch` | `{room_id,user_id,guild_id,channel_id,nickname,capture_epoch?}` for the verified viewer interaction |
-| `POST /api/discord/room-status` | `{room_id}` for Discord reply cleanup on room closure |
-| `GET /api/rooms/<room>` | `?user_id=<caller>` |
-| `POST /api/discord/stop` | `{user_id}` |
+| `POST /api/discord/pairing` | `{user_id,guild_id,channel_id,username,replace_device_id?}` |
+| `POST /api/discord/watch` | `{room_id,user_id,guild_id,channel_id,nickname,capture_epoch}` |
+| `POST /api/discord/room-status` | `{room_id}` |
 
-The server enforces the Discord account's linked device and `allow_discord`.
-The optional embedded bot receives signed HTTP interactions at
-`/discord/interactions` and invokes that same control service directly. It does
-not use the external bot bearer token internally; external bot deployments
-continue to use the HTTP API above. When configured with a Discord bot token,
-the embedded module checks guild command definitions on startup and updates
-the configured guilds that differ from the running version.
-Start uses the settings from the connected presenter's latest `hello` or local
-stream action and returns HTTP 202 with `{room_id,status}`. Room polling returns
-`{room_id,status,error?}`. The private watch endpoint returns `{watch_url}`.
-Other failures use `{error,message}`.
+Pairing requires an authorized guild from `DISCORD_GUILD_IDS` (or its legacy
+singular equivalent) and a configured HTTPS `PUBLIC_URL`. First use issues
+`{status:"enrollment_required",enrollment_id,enrollment_token,expires_at,server_url}`.
+The invitation expires in ten minutes. An existing credential returns
+`{status:"paired",device_id,name,expires_at,connected}`. The command supplies
+`replace_device_id` only from **Pair again**; the server checks it against the
+account's current device. Discord owns the locked presenter name. When the
+user runs `/gameroom`, a connected presenter can receive a name refresh as
+`{type:"presenter_name",name,name_locked:true}`.
+
+The bot posts in the validated destination when video first arrives. The watch
+endpoint returns `{watch_url}` or `{status:"already_watching"}`. Capture stop
+increments `capture_epoch` and deletes the old announcement. Room-status
+requests let the bot delete private watch replies when the presenter disconnects
+and the room closes. Failures use `{error,message}`.
+
+## Presenter control version 2
+
+The version 2 exchange keeps capture source, encoder settings, and presets in
+the presenter. It uses the same media records and viewer protocol as version 1.
+Existing presenters with saved bearer credentials must pair again.
+
+### Certificate enrollment and authentication
+
+`/gameroom` issues a private one-use enrollment token or reports the account's
+existing pairing. **Pair again** revokes the existing device and closes its room
+before the bot presents the replacement token.
+
+For both admin and Discord enrollment, `POST /api/devices` accepts
+`{enrollment_token,csr_pem,validity?}`. The presenter generates an ML-DSA-87 key
+locally and signs its PEM CSR. The optional `validity` object has an integer
+`value` greater than zero and a lowercase plural `unit` of `minutes`, `hours`,
+`days`, `weeks`, `months`, or `years`. A week is seven days. Months and years
+use UTC calendar arithmetic, clamping the day to the last day of the destination
+month if necessary. The default is five calendar years, subject to the server's
+`PRESENTER_CERT_MAX_VALIDITY` setting. A valid requested duration above the
+maximum is shortened to that maximum. The response includes `device_id`,
+the leaf `certificate_pem`, the `issuer_certificate_pem`, `expires_at` (UTC Unix seconds), `name`, and
+`name_locked`. The client retains its private key. The `password` field
+remains a compatibility alias for an enrollment token. Both field names
+require a CSR.
+
+`GET /api/presenter/enrollment-policy` returns
+`{default_validity,max_validity}` using the same `{value,unit}` format. This
+endpoint is available before enrollment. Use `expires_at` on the enrollment
+response for the actual certificate expiry.
+
+The server binds the credential to `PUBLIC_URL` where configured. Direct TLS
+deployments without `PUBLIC_URL` use the HTTPS origin used to redeem the
+invitation. HTTPS-terminating reverse proxies set `PUBLIC_URL`.
+
+Each presenter WebSocket connection, including reconnections, uses a new
+challenge and a one-use upgrade grant:
+
+1. `POST /api/presenter/auth/challenge` takes
+   `{device_id,certificate_fingerprint,path}`. The fingerprint is lowercase
+   SHA-256 hex of the leaf DER. The path is exactly `/control` or
+   `/ingest/<room>` without a query. The reply is
+   `{challenge_id,signing_input,expires_at}`. The input is unpadded base64url
+   of the exact bytes to sign and binds the challenge to the credential’s HTTPS
+   origin and the GET route.
+2. The presenter signs the decoded input with pure ML-DSA-87.
+   `POST /api/presenter/auth/prove` takes `{challenge_id,signature}` with the
+   raw signature encoded as unpadded base64url. Its reply is
+   `{upgrade_token,expires_at}`.
+3. Use `Authorization: GameroomGrantV1 <upgrade_token>` on the WebSocket
+   upgrade. Both the challenge and the upgrade grant expire after 30 seconds.
+   Each can be redeemed once. The server rechecks credential status when
+   consuming the grant.
+
+The HTTP errors `credential_expired`, `credential_revoked`, and
+`pairing_required` require user action. The WebSocket closes with code 1008 and
+the same reason for terminal credential failures on an active connection.
+`invalid_challenge` or `invalid_grant` requires a fresh handshake.
+
+### Local capture and announcement destination
+
+The server sends the usual `connected` frame with `protocol_version:2` to
+advertise support. The presenter identifies the
+exchange with `{type:"hello",protocol_version:2,device_id,stream_password?}`.
+The server replies with the current `state` as in version 1.
+
+The presenter sends `{type:"action",request_id,action,stream_password?}` with
+action `start`, `stop`, or `settings`. The server sends a `command` with that
+action and the same `request_id`. The command includes `room_id` for `start`
+and `settings`. The presenter uses its pending local configuration for that
+request. The server still returns `result`, `state`, and `viewers` frames.
+
+The same socket also accepts:
+
+| Action | Request fields after `type:"action"`, `request_id`, and `action` | Successful `result` fields |
+| --- | --- | --- |
+| `list_announcement_channels` | None | `guilds:[{id,name,channels:[{id,name}]}]`, `destination` |
+| `set_announcement_channel` | `destination` | `destination` |
+
+A destination is `{guild_id,channel_id}` or `null` for **None**. IDs are
+strings. Without a saved selection, the initial Discord pairing channel is
+selected if eligible. The server checks the paired user's membership and both
+the user and bot's channel permissions. The bot checks access again when
+capture goes live. If an announcement cannot be posted, the server can send
+`{type:"announcement",room_id,status:"unavailable"}` while local streaming
+and copying the viewer link continue.
 
 ## Media records
 

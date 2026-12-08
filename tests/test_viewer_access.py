@@ -13,6 +13,7 @@ from websockets.exceptions import InvalidStatus
 from server.app import Broadcast
 from server.core import ROOT
 from tests.media import source_info
+from tests.presenter_fixture import enrollment_request, grant_headers
 from tests.viewer_fixture import create_room, discord_invite, PASSWORD
 
 
@@ -25,7 +26,7 @@ class ViewerAccessTests(unittest.IsolatedAsyncioTestCase):
         self.origin = f'https://localhost:{self.server.sockets[0].getsockname()[1]}'
         self.tls = ssl.create_default_context(cafile=str(Path(self.temporary.name) / "tls/localhost.crt"))
         self.http = ClientSession(connector=TCPConnector(ssl=self.tls))
-        self.room, self.ingest_token = await create_room(self.server, self.origin)
+        self.room, self.presenter_device = await create_room(self.server, self.origin)
         self.token = self.link_token(self.room["watch_url"])
 
     async def asyncTearDown(self):
@@ -153,7 +154,7 @@ class ViewerAccessTests(unittest.IsolatedAsyncioTestCase):
 
         channel = self.origin.replace("https:", "wss:") + f'/ingest/{self.room["id"]}'
         async with connect(channel, ssl=self.tls, proxy=None,
-                           additional_headers={"Authorization": f"Bearer {self.ingest_token}"}) as publisher:
+                           additional_headers=await grant_headers(channel, self.tls, self.presenter_device)) as publisher:
             await publisher.send(source_info("Clip keyframe test", 640, 360, 30, "hevc"))
             async with asyncio.timeout(3):
                 while self.room["broadcast"].info is None:
@@ -173,10 +174,12 @@ class ViewerAccessTests(unittest.IsolatedAsyncioTestCase):
         async with self.http.post(target, json={"name": "Relay", "password": "wrong"}) as response:
             self.assertEqual(response.status, 401)
         invitation = self.server.hub.issue_enrollment("Relay")
-        async with self.http.post(target, json={"enrollment_token": invitation["enrollment_token"]}) as response:
+        body, key = enrollment_request(invitation["enrollment_token"])
+        async with self.http.post(target, json=body) as response:
             self.assertEqual(response.status, 201)
             device = await response.json()
-        self.assertNotIn(device["device_token"], json.dumps(self.server.hub.store.load()[0]))
+        self.assertNotIn("device_token", device)
+        self.assertNotIn(key, json.dumps(self.server.hub.store.load()[0]))
         async with self.http.post(target, json={"name": "Advanced"},
                                   headers={"Authorization": f"Bearer {self.server.hub.admin_token}"}) as response:
             self.assertEqual(response.status, 401)

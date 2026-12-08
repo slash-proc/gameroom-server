@@ -11,8 +11,8 @@ configMapGenerator:
   - name: gameroom-config
     literals:
       - PUBLIC_URL=https://gameroom.example.com
+      - PRESENTER_CERT_MAX_VALIDITY=5 years
       - TLS_ENABLED=false
-      - LEGACY_VIEWER_ENABLED=false
       - DISCORD_ENABLED=false
       - CONTROL_DIRECTORY=/app/data/control
       - TMPDIR=/app/build/tmp

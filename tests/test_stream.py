@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import urllib.request
 from aiohttp import ClientSession, TCPConnector
+from tests.presenter_fixture import grant_headers
 from tests.viewer_fixture import create_room, PASSWORD
 from urllib.parse import urlsplit, parse_qs
 
@@ -56,12 +57,12 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         work = ROOT / 'build/test-transport'
         work.mkdir(parents=True, exist_ok=True)
         self.directory = tempfile.TemporaryDirectory(dir=work)
-        self.app = Broadcast('test-relay')
+        self.app = Broadcast()
         self.server = await self.app.start('127.0.0.1', 0, Path(self.directory.name) / 'tls')
         self.port = self.server.sockets[0].getsockname()[1]
         self.tls = ssl.create_default_context(cafile=str(Path(self.directory.name) / 'tls/localhost.crt'))
         self.url = f'wss://localhost:{self.port}'
-        self.room, self.relay_token = await create_room(self.server, f'https://localhost:{self.port}')
+        self.room, self.publisher_device = await create_room(self.server, f'https://localhost:{self.port}')
         self.viewer_token = parse_qs(urlsplit(self.room['watch_url']).fragment)['token'][0]
         self.app = self.room['broadcast']
         async with ClientSession(connector=TCPConnector(ssl=self.tls)) as session:
@@ -80,7 +81,12 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
 
     async def client(self, path, token=None):
         path += f'/{self.room["id"]}'
-        headers = {'Authorization': f'Bearer {self.relay_token if token == "test-relay" else token}'} if token else {'Cookie': self.cookie}
+        if token == "test-relay":
+            headers = await grant_headers(self.url + path, self.tls, self.publisher_device)
+        elif token:
+            headers = {"Authorization": f"Bearer {token}"}
+        else:
+            headers = {"Cookie": self.cookie}
         client = await connect(self.url + path, ssl=self.tls, proxy=None,
                                subprotocols=['gameroom', f'token.{self.viewer_token}'] if not token else None,
                                additional_headers=headers)

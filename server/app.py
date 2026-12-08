@@ -1,7 +1,6 @@
 import argparse
 import asyncio
 import contextlib
-import hmac
 import html
 from http import HTTPStatus
 import json
@@ -89,12 +88,11 @@ class ViewerFeed:
 
 
 class Broadcast:
-    def __init__(self, token="", web_root=None, on_live=None, on_offline=None, on_viewers=None,
+    def __init__(self, web_root=None, on_live=None, on_offline=None, on_viewers=None,
                  *, viewer_queue_bytes=16 * 1024 * 1024, viewer_queue_packets=256,
                  viewer_send_timeout=2.0, viewer_queue_seconds=0.5):
         if min(viewer_queue_bytes, viewer_queue_packets, viewer_send_timeout, viewer_queue_seconds) <= 0:
             raise ValueError("Viewer queue limits and timeouts must be positive")
-        self.token = token
         self.web_root = Path(web_root or ROOT / "web")
         self.publisher = None
         self.last_keyframe_request = -float("inf")
@@ -147,15 +145,6 @@ class Broadcast:
 
     def process_request(self, connection, request):
         path = urlsplit(request.path).path
-        if request.headers.get("Upgrade", "").lower() == "websocket":
-            if path == "/ingest":
-                supplied = request.headers.get("Authorization", "")
-                if not hmac.compare_digest(supplied, f"Bearer {self.token}"):
-                    return self.response(401, "Relay token required", "text/plain")
-            elif path != "/watch":
-                return self.response(404, "Not found", "text/plain")
-            return None
-        # websockets' HTTP parser already rejects methods other than GET.
         if path == "/health":
             return self.response(200, json.dumps({"ok": True, "source": self.info, "viewers": len(self.viewers), "wasm": True}), "application/json")
         if path == "/status":
@@ -315,13 +304,6 @@ class Broadcast:
         if self.publisher is not None:
             await asyncio.wait_for(self.publisher.close(1000, "Capture stopped"), 2)
 
-    async def handler(self, connection):
-        path = urlsplit(connection.request.path).path
-        if path == "/ingest":
-            await self.ingest(connection)
-        else:
-            await self.watch(connection)
-
     async def start(self, host="0.0.0.0", port=18443, certificates="data/tls", unix_socket=None):
         # HTTP APIs and media share one TLS listener. The adapter retains the
         # existing Broadcast API for the native sender and transport tests.
@@ -335,7 +317,7 @@ async def main():
     parser.add_argument("--port", type=int, default=18443)
     parser.add_argument("--certificates", default=os.environ.get("TLS_DIRECTORY", "data/tls"))
     args = parser.parse_args()
-    app = Broadcast(os.environ.get("RELAY_TOKEN", ""))
+    app = Broadcast()
     server = await app.start(args.host, args.port, args.certificates)
     scheme = "https" if os.environ.get("TLS_ENABLED", "1").lower() in ("1", "true", "yes") else "http"
     LOG.info("Viewer: %s://localhost:%d", scheme, args.port)

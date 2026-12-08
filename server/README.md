@@ -21,13 +21,12 @@ does not need either admin credentials or an external bot service token.
 
 Mount `data/control` persistently along with `data/tls`. Set `PUBLIC_URL` to the
 public HTTPS origin before sharing links, for example `https://watch.example.com`.
-Without it, the server uses the host of the authenticated control connection.
+Without it, a direct TLS connection uses the HTTPS origin from enrollment.
 Use a publicly trusted certificate in deployment, or explicitly import the
 server certificate into the GUI/bot trust configuration for local testing.
 
-`LEGACY_VIEWER_ENABLED=1` preserves shared-token `/ingest` only. Anonymous
-`/watch` is disabled. `/watch/<room>` requires a viewing secret plus a password
-grant, or a separate Discord-issued viewing secret. See [Access](../README.md#access).
+Viewer sockets use room-scoped paths. `/watch/<room>` requires a viewing secret
+and a password grant, or a Discord-issued viewing grant. See [Access](../README.md#access).
 
 Control contract
 ----------------
@@ -39,38 +38,31 @@ Admin mutations require the `X-Gameroom-Admin: 1` header and same-origin request
 authorizes this operation. List/revoke invitations and devices through the same
 admin API; see [PROTOCOL.md](../PROTOCOL.md).
 
-`POST /api/devices` with `{enrollment_token}` consumes one invitation and returns
-`{device_id,device_token}`. The compatibility field `password` accepts a generated
-invitation only. Neither an admin token nor a shared password enrolls a device.
-Device tokens authorize `/control` and only that device's `/ingest/<room>` path.
+Admin enrollment and Discord's `/gameroom` use one-use tokens to issue
+presenter certificates. The presenter generates an ML-DSA-87 key and sends
+its signed CSR with the token to `POST /api/devices`. The server returns the
+leaf and issuer certificates. Keep the presenter certificate issuer alongside
+the identity database in `data/control`. Existing token-only presenter
+profiles must pair again. The administrative sign-in token remains separate.
 
-The device opens a WSS `/control` connection, then sends a `hello` message with
-`device_id`, `settings`, `saved`, `presets`, `allow_discord`, and `stream_password`. Repeated `hello`
-messages synchronize changes to local presets and preferences. Settings contain
-`host`, optional `app_id`, `width`, `height`, `fps`, `bitrate` in kbps, and `codec`
-(`h264`, `hevc`, or `av1`). Presets are `{name,settings}` objects.
+Set `PRESENTER_CERT_MAX_VALIDITY` to a positive duration such as `90 days` or
+`5 years`. The built-in maximum is five years. Minutes, hours, days, weeks,
+months, and years are supported. The setting governs new certificates and is
+read at startup.
 
-Local actions are `{type:"action",request_id,action,settings,save_settings,stream_password}`;
-`action` is `start`, `settings`, `stop`, or `link`. The server sends native capture
-commands back as `{type:"command",request_id,action,room_id,settings}`. The device
-reports failures with `{type:"result",request_id,ok:false,error}`. State messages
-contain `{type:"state",room_id,status,watch_url?}`. A stream becomes `live` and its
-viewing link becomes available only after valid video with a keyframe arrives.
-Quality changes restart capture in the same room so the viewing link stays valid.
+Certificate-authenticated control and ingest connections each use a fresh,
+single-use grant obtained by proving possession of the paired private key.
+This authentication works through an HTTPS-terminating reverse proxy. The
+public TLS configuration governs transport encryption. The direct listener can
+negotiate TLS 1.3 with `X25519MLKEM768` when the client supports it. For an
+Ingress deployment, verify the negotiated group at the public TLS endpoint.
 
-The `link` action returns a one-use code valid for five minutes. The separate bot
-uses `Authorization: Bearer <BOT_CONTROL_TOKEN>` for these endpoints:
-
-| Endpoint | JSON request / behavior |
-| --- | --- |
-| `POST /api/discord/link` | `{user_id,code}` binds the caller to the relay |
-| `POST /api/discord/stream` | `{user_id,guild_id?,username?}` starts only the caller's relay |
-| `GET /api/rooms/<room>?user_id=<caller>` | Returns stream state |
-| `POST /api/discord/watch` | `{room_id,user_id,guild_id,channel_id,nickname,capture_epoch?}` issues a private viewer invite |
-| `POST /api/discord/stop` | `{user_id}` stops capture and keeps the caller's room open |
-
-`/stream` uses the settings last sent by the connected presenter. The presenter
-must have Discord control enabled.
+Version 2 control exchanges carry room actions, viewer status, and the
+announcement destination. Capture source and encoder settings stay in the
+presenter. The bot checks permissions and posts only in the selected channel
+after live video arrives. Restarting capture to apply settings keeps the current
+announcement. Stopping capture removes the announcement and keeps
+the room open. The [protocol](../PROTOCOL.md) defines the HTTP and WSS messages.
 
 Viewing links have the form `/r/<room>#token=<secret>`. The secret remains in the
 browser fragment; WebSocket authentication offers the protocols `gameroom`
@@ -86,7 +78,7 @@ directory contains the implementation; run project commands from its parent.
 
 Verification is local: `docker compose --profile test run --build --rm tests`.
 The control tests cover actual TLS/WSS fanout, ownership, token separation,
-one-use linking, saved settings, presets, first-frame readiness, and revocation.
+certificate pairing, proof replay protection, announcement permissions, first-frame readiness, and revocation.
 They do not require Discord credentials or contact Discord.
 
 Optional in-process Discord

@@ -16,11 +16,9 @@ from websockets.asyncio.client import connect
 
 from server.app import Broadcast
 from tests.publisher import monitor_media
+from tests.presenter_fixture import grant_headers, local_device
 from tests.media import demo_packets, source_info
 from tests.viewer_fixture import PASSWORD, unlock
-
-SETTINGS = {"host": "test-publisher", "width": 320, "height": 180, "fps": 30, "bitrate": 3000, "codec": "h264"}
-
 
 async def message(socket, kind, value, field):
     async with asyncio.timeout(15):
@@ -31,10 +29,11 @@ async def message(socket, kind, value, field):
 
 
 @asynccontextmanager
-async def capture(control, address, options, directory, include_audio):
-    await control.send(json.dumps({"type": "action", "action": "start", "settings": SETTINGS, "stream_password": PASSWORD}))
+async def capture(control, address, tls, device, directory, include_audio):
+    await control.send(json.dumps({"type": "action", "action": "start", "stream_password": PASSWORD}))
     command = await message(control, "command", "start", "action")
-    async with connect(f'{address}/ingest/{command["room_id"]}', **options) as ingest:
+    uri = f'{address}/ingest/{command["room_id"]}'
+    async with connect(uri, ssl=tls, proxy=None, additional_headers=await grant_headers(uri, tls, device)) as ingest:
         keyframes = asyncio.Event()
 
         async def send():
@@ -53,7 +52,7 @@ async def capture(control, address, options, directory, include_audio):
             await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def playback_page(browser, control, address, options, directory):
+async def playback_page(browser, control, address, tls, device, directory):
     context = await browser.new_context(ignore_https_errors=True, viewport={"width": 844, "height": 390}, has_touch=True)
     await context.add_init_script("""(() => {
       window.VideoDecoder = window.AudioDecoder = undefined;
@@ -69,7 +68,7 @@ async def playback_page(browser, control, address, options, directory):
     page.on("request", lambda request: requests.append(request.url))
     video = page.locator("#native-video")
     try:
-        async with capture(control, address, options, directory, True) as watch_url:
+        async with capture(control, address, tls, device, directory, True) as watch_url:
             await page.goto(watch_url)
             await unlock(page)
             await page.locator("#watch").click()
@@ -99,7 +98,7 @@ async def playback_page(browser, control, address, options, directory):
             await control.send('{"type":"action","action":"stop"}')
             await page.get_by_text("Source offline", exact=True).wait_for(timeout=5000)
             assert await video.is_hidden()
-        async with capture(control, address, options, directory, False) as restart_url:
+        async with capture(control, address, tls, device, directory, False) as restart_url:
             assert restart_url == watch_url
             await page.wait_for_function("document.querySelector('#native-video').currentTime > 0.4", timeout=15000)
             assert await page.evaluate("window.viewerSocket === window.originalViewerSocket")
@@ -124,18 +123,19 @@ async def main(name):
         os.environ.update(CONTROL_DIRECTORY=str(directory / "control"), DISCORD_ENABLED="false", PUBLIC_URL="")
         server = await Broadcast().start("127.0.0.1", 0, directory / "tls")
         address = f"wss://localhost:{server.sockets[0].getsockname()[1]}"
-        device = server.hub.enroll(server.hub.issue_enrollment("Native playback fixture")["enrollment_token"])
+        device = local_device(server.hub, address.replace("wss:", "https:"), name="Native playback fixture")
         tls = ssl.create_default_context(cafile=str(directory / "tls" / "localhost.crt"))
-        options = dict(ssl=tls, proxy=None, additional_headers={"Authorization": f'Bearer {device["device_token"]}'})
-        async with server, async_playwright() as playwright, connect(address + "/control", **options) as control:
-            await control.send(json.dumps({"type": "hello", "settings": SETTINGS}))
+        uri = address + "/control"
+        headers = await grant_headers(uri, tls, device)
+        async with server, async_playwright() as playwright, connect(uri, ssl=tls, proxy=None, additional_headers=headers) as control:
+            await control.send(json.dumps({"type": "hello", "protocol_version": 2}))
             if name == "firefox":
                 browser = await playwright.firefox.launch(firefox_user_prefs={"media.autoplay.default": 0})
             else:
                 browser = await playwright.chromium.launch(executable_path="/usr/bin/chromium",
                     args=["--no-sandbox", "--disable-dev-shm-usage", "--autoplay-policy=no-user-gesture-required"])
             try:
-                results = await playback_page(browser, control, address, options, directory)
+                results = await playback_page(browser, control, address, tls, device, directory)
                 print(json.dumps({"browser": name, **results}), flush=True)
             finally:
                 await browser.close()

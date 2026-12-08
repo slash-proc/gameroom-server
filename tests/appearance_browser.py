@@ -108,8 +108,8 @@ async def main():
     directory = Path('/app/build/browser/appearance')
     directory.mkdir(parents=True, exist_ok=True)
     os.environ.update(CONTROL_DIRECTORY=str(directory / 'control'),
-                      LEGACY_VIEWER_ENABLED='1', DISCORD_ENABLED='false')
-    application = Broadcast('fps-browser-test')
+                      DISCORD_ENABLED='false')
+    application = Broadcast()
     server = await application.start('127.0.0.1', 0, directory / 'tls')
     port = server.sockets[0].getsockname()[1]
     address = f'https://localhost:{port}'
