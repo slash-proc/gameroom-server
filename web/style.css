@@ -52,8 +52,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .topbar { height: 76px; border-bottom: 1px solid var(--line); background: var(--page); }
 .topbar-inner { height: 100%; max-width: 1860px; padding: 0 40px; margin: auto; display: flex; align-items: center; gap: 25px; }
 .wordmark { text-decoration: none; color: var(--text); font-size: 26px; font-weight: 720; letter-spacing: -1.3px; display: inline-flex; align-items: center; }
-.brand-icon { display: grid; place-items: center; width: 35px; height: 31px; border-radius: 9px; color: var(--on-accent); background: var(--accent-solid); margin-right: 10px; box-shadow: 0 3px 14px #00000015; }
-.brand-icon .icon { width: 20px; fill: currentColor; stroke: none; margin-left: -2px; }
+.brand-icon { flex-shrink: 0; border-radius: 9px; margin-right: 10px; box-shadow: 0 3px 14px #00000015; }
 .brand-period { color: var(--accent); }
 .header-actions { display: flex; align-items: center; gap: 18px; margin-left: auto; }
 .theme-control { display: flex; align-items: center; gap: 9px; font-size: 12px; color: var(--muted); }
@@ -173,7 +172,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
   .topbar { height: 66px; }
   .topbar-inner { padding: 0 16px; gap: 12px; }
   .wordmark { font-size: 23px; }
-  .brand-icon { width: 29px; height: 27px; margin-right: 8px; }
+  .brand-icon { width: 27px; height: 27px; margin-right: 8px; }
   .header-actions { gap: 9px; }
   .theme-control { gap: 5px; }
   .theme-control > span, .theme-control > .icon, .permission { display: none; }
