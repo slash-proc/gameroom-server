@@ -13,6 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from playwright.async_api import async_playwright
+from tests.browser_wait import wait_for_condition
 
 from server.app import Broadcast
 from tests.playback_limit_browser import INSTRUMENT, publish, snapshot
@@ -132,7 +133,7 @@ async def main():
             await check_playback_requirements(browser, room['watch_url'])
             await page.locator('#stream-password').fill('incorrect')
             await page.locator('#unlock-stream').click()
-            await page.wait_for_function("document.getElementById('access-status').textContent === 'Incorrect password'")
+            await wait_for_condition(page, "document.getElementById('access-status').textContent === 'Incorrect password'")
             assert await page.locator('#watch-layout').is_hidden()
             await unlock(page)
             assert await page.locator('html').get_attribute('data-theme') == 'theater'
@@ -189,10 +190,10 @@ async def main():
                         await asyncio.sleep(0.01)
                 await page.locator('#viewer-name').fill('Direct viewer')
                 await page.locator('#watch').click()
-                await page.wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
+                await wait_for_condition(page, "document.getElementById('screen').classList.contains('playing')", timeout=20000)
                 await playback_labels_clear_of_video(page)
                 await page.locator('#fullscreen').click()
-                await page.wait_for_function("document.fullscreenElement?.id === 'screen'")
+                await wait_for_condition(page, "document.fullscreenElement?.id === 'screen'")
                 # Fullscreen paints only this subtree. Playwright visibility
                 # alone also counts elements laid out behind the fullscreen layer.
                 assert await page.evaluate("""() => {
@@ -202,7 +203,7 @@ async def main():
                 }""")
                 await page.screenshot(path=str(directory / 'fullscreen-live.png'))
                 await page.evaluate('document.exitFullscreen()')
-                await page.wait_for_function('document.fullscreenElement === null')
+                await wait_for_condition(page, 'document.fullscreenElement === null')
                 await playback_labels_clear_of_video(page)
                 await page.locator('#sound').click()
                 await page.evaluate('window.__appearanceSocket = window.__fpsSocket')
@@ -258,13 +259,13 @@ async def main():
             assert await discord_page.locator('#viewer-name').is_hidden()
             assert '#invite=' not in discord_page.url
             await page.locator('#watch').click()
-            await page.wait_for_function("document.querySelector('#viewer-count').textContent === '1'")
+            await wait_for_condition(page, "document.querySelector('#viewer-count').textContent === '1'")
             await discord_page.locator('#watch').click()
             for viewer in (page, discord_page):
-                await viewer.wait_for_function("document.querySelector('#viewer-count').textContent === '2'")
+                await wait_for_condition(viewer, "document.querySelector('#viewer-count').textContent === '2'")
                 assert await viewer.locator('#viewer-list li').all_text_contents() == ['Direct viewer', 'Discord viewer']
             await discord_context.close()
-            await page.wait_for_function("document.querySelector('#viewer-count').textContent === '1'")
+            await wait_for_condition(page, "document.querySelector('#viewer-count').textContent === '1'")
             assert await page.locator('#viewer-list li').all_text_contents() == ['Direct viewer']
             assert not errors, errors
             result = {'themes': list(colors), 'body_colors': colors,

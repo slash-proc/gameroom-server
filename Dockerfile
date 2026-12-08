@@ -17,7 +17,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TMPDIR=/app/build/tmp
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN --mount=type=bind,source=scripts/install-wasmtime-runtime.py,target=/app/install-wasmtime-runtime.py \
+    pip install --no-cache-dir -r requirements.txt && python /app/install-wasmtime-runtime.py
 COPY server ./server
 COPY web ./web
 COPY discord/gameroom_discord_bot ./gameroom_discord_bot

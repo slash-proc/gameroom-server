@@ -81,6 +81,20 @@ The control tests cover actual TLS/WSS fanout, ownership, token separation,
 certificate pairing, proof replay protection, announcement permissions, first-frame readiness, and revocation.
 They do not require Discord credentials or contact Discord.
 
+Browser and runtime security
+----------------------------
+
+The player and admin page send an enforced Content Security Policy and block
+framing. The player policy permits its local WebAssembly, clip worker, and
+media blobs. The player uses `PUBLIC_URL` for the WebSocket origin in the
+policy when an ingress terminates TLS.
+
+The Docker build installs Wasmtime's upstream 51.0.1 C runtime under the
+51.0.0 Python bindings until PyPI ships the patched wheel. It checks the
+runtime archive against a pinned SHA-256 checksum. A direct Python install
+on glibc-based Linux for x86_64 or aarch64 can apply the same patch with
+`python scripts/install-wasmtime-runtime.py` after installing the requirements.
+
 Optional in-process Discord
 ---------------------------
 

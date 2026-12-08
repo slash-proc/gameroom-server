@@ -5,10 +5,12 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import ssl
 
 from aiohttp import web, WSMsgType
 from websockets.exceptions import ConnectionClosed
+from yarl import URL
 
 from .app import MAX_PACKET
 from .certificates import ensure_certificate
@@ -20,6 +22,11 @@ from .proxy import ClientAddress
 
 
 LOG = logging.getLogger(__name__)
+DOCUMENT_POLICY = (
+    "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+    "form-action 'self'; style-src 'self'; img-src 'self' data:"
+)
+WEBSOCKET_AUTHORITY = re.compile(r"(?:[a-zA-Z0-9._-]+|\[[a-fA-F0-9:.]+\])(?::[0-9]+)?")
 
 
 class Socket:
@@ -78,6 +85,7 @@ class HttpServer:
             tls.minimum_version = ssl.TLSVersion.TLSv1_2
             tls.load_cert_chain(cert, key)
         app = web.Application(client_max_size=128 * 1024)
+        app.on_response_prepare.append(self.browser_security_headers)
         if os.environ.get("DISCORD_ENABLED", "0").lower() in ("1", "true", "yes"):
             from .discord import attach_discord
             self.discord = attach_discord(app, self.hub)
@@ -128,6 +136,28 @@ class HttpServer:
             return web.json_response({"error": error.code, "message": error.message, **error.extra}, status=error.status, headers={"Cache-Control": "no-store"})
         except (json.JSONDecodeError, UnicodeDecodeError):
             return web.json_response({"error": "invalid_json", "message": "Expected a JSON object"}, status=400)
+
+    async def browser_security_headers(self, request, response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        if request.path == "/clip-worker.js":
+            response.headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'"
+        if response.content_type != "text/html":
+            return
+        response.headers["X-Frame-Options"] = "DENY"
+        if request.path == "/" or request.path.startswith("/r/"):
+            # Some browsers require an explicit WebSocket origin in addition to 'self'.
+            source = ""
+            try:
+                origin = (URL(self.hub.public_url) if self.hub.public_url else request.url).origin()
+                if WEBSOCKET_AUTHORITY.fullmatch(origin.raw_authority):
+                    source = f" {origin.with_scheme('wss' if origin.scheme == 'https' else 'ws')}"
+            except ValueError:
+                pass
+            policy = (f"{DOCUMENT_POLICY}; script-src 'self' 'wasm-unsafe-eval'; "
+                      f"connect-src 'self'{source}; worker-src 'self'; media-src blob:")
+        else:
+            policy = f"{DOCUMENT_POLICY}; script-src 'self'; connect-src 'self'"
+        response.headers["Content-Security-Policy"] = policy
 
     async def route(self, request):
         path = request.path

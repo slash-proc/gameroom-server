@@ -139,6 +139,9 @@ class PlainHttpTests(unittest.IsolatedAsyncioTestCase):
                     fingerprint = hub.devices[device["device_id"]]["certificate_fingerprint"]
                     origin = f"http://127.0.0.1:{port}"
                     async with ClientSession() as client:
+                        async with client.get(origin + "/") as response:
+                            self.assertIn("connect-src 'self' wss://watch.example.com",
+                                          response.headers["Content-Security-Policy"])
                         async with client.post(origin + "/api/presenter/auth/challenge", json={
                             "device_id": device["device_id"], "certificate_fingerprint": fingerprint, "path": "/control",
                         }, headers={"X-Forwarded-Host": "untrusted.test", "X-Forwarded-Proto": "https"}) as response:
@@ -156,7 +159,9 @@ class PlainHttpTests(unittest.IsolatedAsyncioTestCase):
                     async with connect(f"ws://127.0.0.1:{port}/control", proxy=None, additional_headers={
                         "Authorization": "GameroomGrantV1 " + grant["upgrade_token"],
                     }) as socket:
-                        self.assertEqual(json.loads(await socket.recv())["type"], "connected")
+                        connected = json.loads(await socket.recv())
+                        self.assertEqual(connected["type"], "connected")
+                        self.assertIs(connected["discord_enabled"], False)
 
 
 class DiscordCommandSyncTests(unittest.IsolatedAsyncioTestCase):
@@ -369,7 +374,8 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         reply = await self.interaction(data, owner=owner, interaction_type=interaction_type, guild_id=guild_id)
         self.assertEqual(reply, {"type": 5, "data": {"flags": 64}})
         await self.bot.idle()
-        return self.transport.calls_for("PATCH", "webhooks/")[-1][1]
+        webhook = f"webhooks/123456789/test-interaction-{self.sequence}/"
+        return self.transport.calls_for("PATCH", webhook)[0][1]
 
     async def post(self, path, body):
         async with self.http.post(self.url + path, json=body) as response:
@@ -428,6 +434,7 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         control = await self.socket("/control", await self.grant("/control", device, key))
         connected = await self.message(control, "connected")
         self.assertEqual(connected["protocol_version"], 2)
+        self.assertIs(connected["discord_enabled"], True)
         self.assertTrue(connected["name_locked"])
         await control.send(json.dumps({"type": "hello", "device_id": device["device_id"],
                                        "protocol_version": 2, "stream_password": "owner-test-password"}))
@@ -461,6 +468,32 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
             while len(self.transport.calls_for(method, prefix)) < count:
                 await asyncio.sleep(.01)
         return self.transport.calls_for(method, prefix)
+
+    async def test_pairing_reply_clears_expired_replaced_and_redeemed_tokens(self):
+        async def token_notice(sequence, content):
+            webhook = f"webhooks/123456789/test-interaction-{sequence}/"
+            original, updated = await self.wait_for_calls("PATCH", webhook, count=2)
+            self.assertIn("**Token**", original[1]["content"])
+            self.assertEqual(updated[1]["content"], content)
+            self.assertEqual(updated[1]["components"], [])
+            self.assertEqual(updated[1]["embeds"], [])
+
+        with patch("gameroom_discord_bot.app.PAIRING_REPLY_POLL_SECONDS", .01):
+            await self.request_enrollment()
+            expired = self.sequence
+            invitation, = self.hub.enrollments.values()
+            invitation["expires_at"] = int(time.time()) - 1
+            await token_notice(expired, "Pairing token expired. Run `/gameroom` for a new token.")
+
+            await self.request_enrollment()
+            replaced = self.sequence
+            reply = await self.request_enrollment()
+            paired = self.sequence
+            await token_notice(replaced, "Pairing token invalidated. Run `/gameroom` for a new token.")
+
+            await self.enroll(reply["content"].split("```")[3].strip())
+            await token_notice(paired, "Presenter paired.")
+        self.assertEqual(self.transport.calls_for("POST", "channels/"), [])
 
     async def test_token_replacement_offline_status_and_immediate_pair_again(self):
         first = await self.request_enrollment()

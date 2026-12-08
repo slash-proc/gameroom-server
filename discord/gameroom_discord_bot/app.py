@@ -12,6 +12,12 @@ from .channels import eligible_guild
 LOG = logging.getLogger(__name__)
 DISCORD_API = "https://discord.com/api/v10"
 ANNOUNCEMENT_POLL_SECONDS = 2
+PAIRING_REPLY_POLL_SECONDS = 5
+PAIRING_REPLY_STATUS = {
+    "paired": "Presenter paired.",
+    "expired": "Pairing token expired. Run `/gameroom` for a new token.",
+    "invalidated": "Pairing token invalidated. Run `/gameroom` for a new token.",
+}
 
 
 def ephemeral(content):
@@ -274,6 +280,31 @@ class GameroomBot:
             ),
             "components": [], "embeds": [],
         })
+        enrollment = {"user_id": owner, "guild_id": guild, "enrollment_id": response["enrollment_id"]}
+        task = asyncio.create_task(self.watch_pairing_reply(interaction, enrollment, response["expires_at"]))
+        self.reply_watchers.add(task)
+        task.add_done_callback(self.reply_watchers.discard)
+
+    async def watch_pairing_reply(self, interaction, enrollment, expires_at):
+        deadline = self.recent.get(interaction["id"], 0)
+        content = None
+        while self.now() < deadline:
+            try:
+                if content is None:
+                    state = await self.api("/api/discord/enrollment-status", enrollment)
+                    content = PAIRING_REPLY_STATUS.get(state.get("status"))
+                if content is not None:
+                    await self.discord(interaction, {"content": content, "components": [], "embeds": []})
+                    return
+            except (ApiError, RuntimeError):
+                # Retry temporary server and Discord failures while the reply is editable.
+                pass
+            now = self.now()
+            next_check = min(deadline, now + PAIRING_REPLY_POLL_SECONDS)
+            if content is None and now < expires_at:
+                next_check = min(next_check, expires_at)
+            await asyncio.sleep(max(0, next_check - now))
+        LOG.warning("Discord pairing reply could not be updated before its interaction expired")
 
     async def handle(self, interaction):
         self.cleanup()

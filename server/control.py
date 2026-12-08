@@ -524,6 +524,19 @@ class ControlHub:
         if path == "/api/discord/pairing":
             return await self.discord_pairing(body.get("user_id"), body.get("guild_id"), body.get("channel_id"),
                                               body.get("username"), body.get("replace_device_id"))
+        if path == "/api/discord/enrollment-status":
+            guild_id = body.get("guild_id")
+            self.require_enrollment_guild(guild_id)
+            identifier = body.get("enrollment_id")
+            enrollment = self.enrollments.get(identifier) if isinstance(identifier, str) else None
+            if (not enrollment or enrollment.get("discord_guild_id") != guild_id
+                    or not discord_id(body.get("user_id")) or enrollment.get("discord_user_id") != body["user_id"]):
+                raise ApiError(404, "enrollment_not_found", "Pairing token unavailable")
+            if enrollment.get("used_at"):
+                return {"status": "paired"}
+            if enrollment["expires_at"] <= time.time():
+                return {"status": "expired"}
+            return {"status": "invalidated" if enrollment.get("revoked_at") else "pending"}
         if path == "/api/discord/room-status":
             room_id = body.get("room_id")
             if not isinstance(room_id, str):
@@ -598,6 +611,7 @@ class ControlHub:
         try:
             await self.send(device, {"type": "connected", "device_id": device["id"], "name": device["name"],
                                      "protocol_version": 2,
+                                     "discord_enabled": self.discord_bot is not None,
                                      "name_locked": bool(device.get("name_locked"))})
             async for raw in connection:
                 request_id = None

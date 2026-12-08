@@ -65,7 +65,10 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         def handler(call):
             if call["url"].endswith("/api/discord/pairing"):
                 return {"status": "enrollment_required", "server_url": "https://gameroom.test",
-                        "enrollment_token": "fixture-pairing-token", "expires_at": 2000000000}
+                        "enrollment_token": "fixture-pairing-token", "enrollment_id": "a" * 32,
+                        "expires_at": 2000000000}
+            if call["url"].endswith("/api/discord/enrollment-status"):
+                return {"status": "pending"}
             return {}
 
         bot, calls = self.mock(handler)
@@ -81,7 +84,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[1]["method"], "PATCH")
         for idx, name in enumerate(("stream", "stopstream", "linkrelay"), start=3):
             self.assertEqual((await bot.handle(interaction(name, str(idx))))["data"]["flags"], 64)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len([call for call in calls if not call["url"].endswith("/enrollment-status")]), 2)
 
     async def test_permission_failure_is_private(self):
         bot, calls = self.mock(lambda call: Response(403, {"error": "wrong_guild",

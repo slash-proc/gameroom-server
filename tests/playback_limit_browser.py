@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from playwright.async_api import async_playwright
+from tests.browser_wait import wait_for_condition
 from websockets.asyncio.client import connect
 
 from server.app import Broadcast
@@ -200,7 +201,7 @@ async def main():
                 await pages[0].locator('#playback-fps').select_option('30')
                 for page in pages:
                     await page.locator('#watch').click()
-                    await page.wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
+                    await wait_for_condition(page, "document.getElementById('screen').classList.contains('playing')", timeout=20000)
                     await page.locator('#sound').click()
                 await asyncio.sleep(1)
                 limited, full = await measure(pages)
@@ -223,7 +224,7 @@ async def main():
                 # Sustained decoder backlog closes only this viewer. Rejoining
                 # goes through the normal keyframe gate and resumes rendering.
                 await pages[0].evaluate('window.__overloadedSocket = window.__fpsSocket')
-                await pages[0].wait_for_function("""
+                await wait_for_condition(pages[0], """
                     window.__fpsSocket !== window.__overloadedSocket &&
                     document.getElementById('screen').classList.contains('playing')
                 """, timeout=10000)
@@ -234,7 +235,7 @@ async def main():
                 await pages[0].reload(wait_until='networkidle')
                 assert await pages[0].locator('#playback-fps').input_value() == '30'
                 await pages[0].locator('#watch').click()
-                await pages[0].wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
+                await wait_for_condition(pages[0], "document.getElementById('screen').classList.contains('playing')", timeout=20000)
                 # Real decoded surfaces are released as frames are skipped/rendered.
                 stats = await asyncio.gather(*(snapshot(page) for page in pages))
                 assert all(item['maxOpenFrames'] <= 17 for item in stats), stats
@@ -244,11 +245,11 @@ async def main():
                     await page.locator('#pause').click()
                     assert (await snapshot(page))['openFrames'] == 0
                 await pages[0].locator('#watch').click()
-                await pages[0].wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
+                await wait_for_condition(pages[0], "document.getElementById('screen').classList.contains('playing')", timeout=20000)
                 # A stalled connection gets the same bounded recovery as a
                 # decoder backlog. The retry requests a fresh keyframe.
                 await pages[0].evaluate('window.__stalledSocket = window.__fpsSocket; window.__stalledSocket.onclose({code: 1013})')
-                await pages[0].wait_for_function("""
+                await wait_for_condition(pages[0], """
                     window.__fpsSocket !== window.__stalledSocket &&
                     document.getElementById('screen').classList.contains('playing')
                 """, timeout=10000)

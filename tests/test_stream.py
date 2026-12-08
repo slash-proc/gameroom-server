@@ -107,6 +107,31 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mime, 'application/wasm')
         self.assertEqual(body[:4], b'\x00asm')
 
+    async def test_browser_policies_allow_only_the_resources_each_page_uses(self):
+        origin = f"https://localhost:{self.port}"
+        async with ClientSession(connector=TCPConnector(ssl=self.tls)) as session:
+            for path in ("/", f'/r/{self.room["id"]}', "/admin"):
+                with self.subTest(path=path):
+                    async with session.get(origin + path) as response:
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+                        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+                        policy = response.headers["Content-Security-Policy"]
+                        self.assertIn("frame-ancestors 'none'", policy)
+                        self.assertIn("base-uri 'none'", policy)
+                        self.assertNotIn("'unsafe-inline'", policy)
+                        self.assertNotIn("'unsafe-eval'", policy)
+                        if path == "/admin":
+                            self.assertNotIn("wasm-unsafe-eval", policy)
+                            self.assertNotIn("worker-src", policy)
+                        else:
+                            self.assertIn(f"connect-src 'self' {self.url}", policy)
+                            self.assertIn("script-src 'self' 'wasm-unsafe-eval'", policy)
+                            self.assertIn("worker-src 'self'", policy)
+                            self.assertIn("media-src blob:", policy)
+            async with session.get(origin + "/clip-worker.js") as response:
+                self.assertEqual(response.headers["Content-Security-Policy"], "default-src 'none'; script-src 'self'")
+
     async def test_wss_fans_out_identical_media_to_two_viewers(self):
         first = await self.client('/watch')
         second = await self.client('/watch')

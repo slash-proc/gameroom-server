@@ -9,7 +9,10 @@ import sys
 import time
 from urllib.parse import urlsplit, urlunsplit, parse_qs
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from playwright.sync_api import sync_playwright
+from tests.browser_wait import wait_for_condition_sync
 
 OUTPUT = Path('/app/build/browser')
 
@@ -68,7 +71,7 @@ def main():
         assert missing.status == 401, f'Room status did not require a token ({missing.status})'
         page.locator('#viewer-name').fill('Sunshine test viewer')
         page.locator('#watch').click()
-        page.wait_for_function("document.getElementById('screen').classList.contains('playing') && document.getElementById('video').width === 3840 && document.getElementById('video').height === 2160", timeout=35000)
+        wait_for_condition_sync(page, "document.getElementById('screen').classList.contains('playing') && document.getElementById('video').width === 3840 && document.getElementById('video').height === 2160", timeout=35000)
         assert sources, 'No authenticated room source announcement'
         assert (sources[-1]['width'], sources[-1]['height'], sources[-1]['fps'], sources[-1]['bitrate'], sources[-1]['codec']) == (3840, 2160, 120, 60000, 'av1'), sources[-1]
         first = page.evaluate('window.__renderedFrames')
@@ -80,7 +83,7 @@ def main():
         page.screenshot(path=str(OUTPUT / 'native-room-4k.png'), full_page=True)
         print('Browser: authenticated AV1 4K source decodes; requesting quality change', flush=True)
         (OUTPUT / 'change-settings').touch()
-        page.wait_for_function("document.getElementById('screen').classList.contains('playing') && document.getElementById('video').width === 1920 && document.getElementById('video').height === 1080", timeout=45000)
+        wait_for_condition_sync(page, "document.getElementById('screen').classList.contains('playing') && document.getElementById('video').width === 1920 && document.getElementById('video').height === 1080", timeout=45000)
         wait_file('native-quality-applied', 5)
         assert (sources[-1]['width'], sources[-1]['height'], sources[-1]['fps'], sources[-1]['bitrate'], sources[-1]['codec']) == (1920, 1080, 60, 30000, 'av1'), sources[-1]
         assert len(connections) == 1, 'Changing quality replaced the viewer WebSocket'
@@ -91,7 +94,7 @@ def main():
         page.screenshot(path=str(OUTPUT / 'native-room-1080p.png'), full_page=True)
         print('Browser: same viewer connection decodes the changed source; stopping', flush=True)
         (OUTPUT / 'stop-request').touch()
-        page.wait_for_function("!document.getElementById('screen').classList.contains('playing') && !document.getElementById('watch').hidden", timeout=20000)
+        wait_for_condition_sync(page, "!document.getElementById('screen').classList.contains('playing') && !document.getElementById('watch').hidden", timeout=20000)
         wait_file('native-stopped', 5)
         revoked = context.request.get(status_url, headers={'Authorization': f'Bearer {token}'})
         assert revoked.status == 404, f'Stopped room still accepts its old token ({revoked.status})'

@@ -12,6 +12,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from playwright.async_api import async_playwright
+from tests.browser_wait import wait_for_condition
 from websockets.asyncio.client import connect
 
 from server.app import Broadcast
@@ -72,7 +73,7 @@ async def playback_page(browser, control, address, tls, device, directory):
             await page.goto(watch_url)
             await unlock(page)
             await page.locator("#watch").click()
-            await page.wait_for_function("""() => {
+            await wait_for_condition(page, """() => {
               const video = document.querySelector('#native-video');
               return video.videoWidth === 320 && video.videoHeight === 180 && video.currentTime > 0.4;
             }""", timeout=15000)
@@ -82,7 +83,7 @@ async def playback_page(browser, control, address, tls, device, directory):
             if await page.locator("#stage-controls-toggle").is_visible():
                 await page.locator("#stage-controls-toggle").click()
             await page.locator("#sound").click()
-            await page.wait_for_function("!document.querySelector('#native-video').muted")
+            await wait_for_condition(page, "!document.querySelector('#native-video').muted")
             tone = await asyncio.wait_for(video.evaluate("""async video => {
               const context = new AudioContext();
               const analyser = context.createAnalyser();
@@ -100,7 +101,7 @@ async def playback_page(browser, control, address, tls, device, directory):
             assert await video.is_hidden()
         async with capture(control, address, tls, device, directory, False) as restart_url:
             assert restart_url == watch_url
-            await page.wait_for_function("document.querySelector('#native-video').currentTime > 0.4", timeout=15000)
+            await wait_for_condition(page, "document.querySelector('#native-video').currentTime > 0.4", timeout=15000)
             assert await page.evaluate("window.viewerSocket === window.originalViewerSocket")
             assert await page.locator("#error").is_hidden(), await page.locator("#error").text_content()
             assert not errors, errors
@@ -130,7 +131,10 @@ async def main(name):
         async with server, async_playwright() as playwright, connect(uri, ssl=tls, proxy=None, additional_headers=headers) as control:
             await control.send(json.dumps({"type": "hello", "protocol_version": 2}))
             if name == "firefox":
-                browser = await playwright.firefox.launch(firefox_user_prefs={"media.autoplay.default": 0})
+                browser = await playwright.firefox.launch(firefox_user_prefs={
+                    "media.autoplay.default": 0,
+                    "media.autoplay.block-webaudio": False,
+                })
             else:
                 browser = await playwright.chromium.launch(executable_path="/usr/bin/chromium",
                     args=["--no-sandbox", "--disable-dev-shm-usage", "--autoplay-policy=no-user-gesture-required"])

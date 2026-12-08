@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from playwright.async_api import async_playwright
+from tests.browser_wait import wait_for_condition
 from tests.presenter_fixture import enrollment_request
 from server.app import Broadcast
 
@@ -29,7 +30,7 @@ async def main():
             await page.goto(origin + '/admin', wait_until='networkidle')
             await page.locator('#admin-token').fill('incorrect')
             await page.get_by_role('button', name='Sign in', exact=True).click()
-            await page.wait_for_function("document.getElementById('admin-status').textContent === 'Incorrect password'")
+            await wait_for_condition(page, "document.getElementById('admin-status').textContent === 'Incorrect password'")
             await page.locator('#admin-token').fill(server.hub.admin_token)
             await page.get_by_role('button', name='Sign in', exact=True).click()
             await page.locator('#enrollment-form').wait_for(state='visible')

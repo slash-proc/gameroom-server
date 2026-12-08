@@ -110,6 +110,7 @@ interaction handler can use the same API with `BOT_CONTROL_TOKEN`.
 | Request | JSON body |
 | --- | --- |
 | `POST /api/discord/pairing` | `{user_id,guild_id,channel_id,username,replace_device_id?}` |
+| `POST /api/discord/enrollment-status` | `{user_id,guild_id,enrollment_id}` |
 | `POST /api/discord/watch` | `{room_id,user_id,guild_id,channel_id,nickname,capture_epoch}` |
 | `POST /api/discord/room-status` | `{room_id}` |
 
@@ -122,6 +123,11 @@ The invitation expires in ten minutes. An existing credential returns
 account's current device. Discord owns the locked presenter name. When the
 user runs `/gameroom`, a connected presenter can receive a name refresh as
 `{type:"presenter_name",name,name_locked:true}`.
+
+The enrollment-status endpoint returns `{status}` for the user and guild that
+requested the invitation. The bot edits the private pairing reply to clear the
+token when the status changes from `pending` to `paired`, `expired`, or
+`invalidated`.
 
 The bot posts in the validated destination when video first arrives. The watch
 endpoint returns `{watch_url}` or `{status:"already_watching"}`. Capture stop
@@ -190,8 +196,11 @@ the same reason for terminal credential failures on an active connection.
 
 ### Local capture and announcement destination
 
-The server sends the usual `connected` frame with `protocol_version:2` to
-advertise support. The presenter identifies the
+The server sends the usual `connected` frame with `protocol_version:2` and
+`discord_enabled`. This boolean describes whether the server is running its
+Discord integration, independent of how the current presenter enrolled.
+Presenters can hide Discord settings when the field is absent or false.
+The presenter identifies the
 exchange with `{type:"hello",protocol_version:2,device_id,stream_password?}`.
 The server replies with the current `state` as in version 1.
 

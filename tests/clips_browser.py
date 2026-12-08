@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from aiohttp import ClientSession
 from playwright.async_api import async_playwright
+from tests.browser_wait import wait_for_condition
 
 from server.app import Broadcast
 from tests.publisher import NAME, enroll, publish
@@ -89,8 +90,7 @@ async def exercise(browser, url, password, codec, artifacts, include_audio):
         await page.goto(url)
         await unlock(page, password)
         await page.locator("#watch").click()
-        await page.wait_for_function(
-            "document.querySelector('#screen').classList.contains('playing') || window.hevcTestDecoder",
+        await wait_for_condition(page, "document.querySelector('#screen').classList.contains('playing') || window.hevcTestDecoder",
             timeout=15000,
         )
         assert not await page.locator("#clip-toggle").is_checked()
@@ -101,11 +101,10 @@ async def exercise(browser, url, password, codec, artifacts, include_audio):
             async with page.expect_request(lambda request: request.url.endswith("/keyframe"), timeout=5000) as keyframe:
                 await page.locator("#clip-toggle").check()
             assert (await keyframe.value).method == "POST"
-            await page.wait_for_function("parseFloat(document.querySelector('#clip-buffered').textContent) > 0", timeout=5000)
+            await wait_for_condition(page, "parseFloat(document.querySelector('#clip-buffered').textContent) > 0", timeout=5000)
         else:
             await page.locator("#clip-toggle").check()
-        await page.wait_for_function(
-            "Number(document.querySelector('#clip-length').max) >= 3", timeout=15000,
+        await wait_for_condition(page, "Number(document.querySelector('#clip-length').max) >= 3", timeout=15000,
         )
         assert "estimated" in await page.locator("#clip-storage").inner_text()
         assert await page.evaluate("""async () => {
@@ -142,7 +141,7 @@ async def exercise(browser, url, password, codec, artifacts, include_audio):
             await (await fixed_clip.value).save_as(str(fixed_path))
             await check_file(fixed_path, codec, 5, include_audio=True)
 
-            await page.wait_for_function("parseFloat(document.querySelector('#clip-buffered').textContent) >= 6.5")
+            await wait_for_condition(page, "parseFloat(document.querySelector('#clip-buffered').textContent) >= 6.5")
             available = float((await page.locator("#clip-buffered").inner_text()).split()[0])
             async with page.expect_download(timeout=15000) as all_clips:
                 await everything.click()
@@ -156,14 +155,14 @@ async def exercise(browser, url, password, codec, artifacts, include_audio):
               signal.postMessage('reduce');
               signal.close();
             }""")
-            await page.wait_for_function("document.querySelector('#clip-storage').textContent.startsWith('8.4 MB / 8.4 MB')",
+            await wait_for_condition(page, "document.querySelector('#clip-storage').textContent.startsWith('8.4 MB / 8.4 MB')",
                                          timeout=10000)
             assert await page.locator("#clip-buffered").inner_text() == "0 s"
             assert await page.locator("#clip-save").is_disabled()
             assert await everything.is_disabled()
             assert await page.locator("#screen").evaluate("screen => screen.classList.contains('playing')")
         await page.locator("#clip-toggle").uncheck()
-        await page.wait_for_function("""async () => {
+        await wait_for_condition(page, """async () => {
           const root = await navigator.storage.getDirectory();
           const clips = await root.getDirectoryHandle('gameroom-clips');
           for await (const name of clips.keys()) return false;

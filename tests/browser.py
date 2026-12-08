@@ -2,9 +2,13 @@
 import json
 import os
 from pathlib import Path
+import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from playwright.sync_api import sync_playwright
+from tests.browser_wait import wait_for_condition_sync
 
 url = os.environ.get('VIEWER_URL', 'https://server:18443')
 output = Path('/app/build/browser')
@@ -59,7 +63,7 @@ with sync_playwright() as p:
         page.locator('#viewer-name').fill('First viewer')
     page.locator('#watch').click()
     try:
-        page.wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
+        wait_for_condition_sync(page, "document.getElementById('screen').classList.contains('playing')", timeout=20000)
     except Exception:
         print('Playback failure:', page.locator('#error').text_content(), errors, flush=True)
         page.screenshot(path=str(output / 'playback-failure.png'), full_page=True)
@@ -114,7 +118,7 @@ with sync_playwright() as p:
     if second.locator('#viewer-name').is_visible():
         second.locator('#viewer-name').fill('Second viewer')
     second.locator('#watch').click()
-    second.wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
+    wait_for_condition_sync(second, "document.getElementById('screen').classList.contains('playing')", timeout=20000)
     assert page.evaluate('window.__renderedFrames') > first
     assert not offline, f'The upstream restarted while a second viewer joined: {offline}'
     page.locator('#pause').click()

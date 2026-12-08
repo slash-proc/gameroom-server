@@ -17,6 +17,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from playwright.async_api import async_playwright
+from tests.browser_wait import wait_for_condition
 from websockets.asyncio.client import connect
 
 from tests.presenter_fixture import grant_headers
@@ -121,7 +122,7 @@ async def exercise(browser_name, url, directory, *, test_fallback=False):
         print(json.dumps({'browser': browser_name, 'capabilities': capabilities}), flush=True)
         await page.locator('#watch').click()
         try:
-            await page.wait_for_function("document.getElementById('screen').classList.contains('playing')", timeout=20000)
+            await wait_for_condition(page, "document.getElementById('screen').classList.contains('playing')", timeout=20000)
         except Exception:
             await page.screenshot(path=str(directory / f'{browser_name}-failure.png'), full_page=True)
             print(json.dumps({'browser': browser_name, 'error': await page.locator('#error').text_content(), 'page_errors': errors,
@@ -142,7 +143,7 @@ async def exercise(browser_name, url, directory, *, test_fallback=False):
         if test_fallback:
             assert await page.evaluate('window.__av1Modes') == ['no-preference']
             await page.evaluate('window.__av1FailDecoder()')
-            await page.wait_for_function("""
+            await wait_for_condition(page, """
                 window.__av1Modes.length === 2 &&
                 document.getElementById('screen').classList.contains('playing')
             """, timeout=10000)
@@ -153,7 +154,7 @@ async def exercise(browser_name, url, directory, *, test_fallback=False):
             after = await page.evaluate("document.getElementById('video').toDataURL()")
             assert before != after, 'Video stopped advancing after the AV1 fallback'
             assert await page.locator('#error').is_hidden(), await page.locator('#error').text_content()
-        await page.wait_for_function("document.getElementById('viewer-count').textContent === '1'")
+        await wait_for_condition(page, "document.getElementById('viewer-count').textContent === '1'")
         result = {
             'browser': browser_name, 'capabilities': capabilities,
             'changing_decoded_video': True, 'decoded_size': await page.locator('#picture-size').inner_text(),
