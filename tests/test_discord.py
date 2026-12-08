@@ -528,6 +528,65 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("**Token**", stale["content"])
         self.assertEqual(self.transport.calls_for("POST", "channels/"), [])
 
+    async def test_multiple_devices_add_computer_and_remove_pairing(self):
+        first_reply = await self.request_enrollment()
+        first_device, first_key = await self.enroll(first_reply["content"].split("```")[3].strip())
+        first_control = await self.connected(first_device, first_key)
+
+        paired = await self.request_enrollment()
+        self.assertEqual(paired["components"][0]["components"][0]["label"], "Pair again")
+        self.assertEqual(paired["components"][0]["components"][1]["label"], "Remove pairing")
+        self.assertEqual(paired["components"][1]["components"][0]["label"], "Add computer")
+
+        add_reply = await self.request_enrollment(
+            data={"custom_id": paired["components"][1]["components"][0]["custom_id"]},
+            interaction_type=3,
+        )
+        self.assertIn("**Token**", add_reply["content"])
+        second_device, _ = await self.enroll(add_reply["content"].split("```")[3].strip())
+        self.assertNotEqual(second_device["device_id"], first_device["device_id"])
+        self.assertIsNone(first_control.close_code)
+
+        both = await self.request_enrollment()
+        self.assertIn("**Presenter 1**", both["content"])
+        self.assertIn("**Presenter 2**", both["content"])
+        self.assertEqual(len(both["components"]), 3)
+        self.assertEqual(both["components"][2]["components"][0]["label"], "Add computer")
+
+        unpair_second = both["components"][1]["components"][1]["custom_id"]
+        removed = await self.request_enrollment(data={"custom_id": unpair_second}, interaction_type=3)
+        self.assertEqual(removed["content"], "Pairing removed.")
+        self.assertNotIn(second_device["device_id"], self.hub.devices)
+        self.assertIn(first_device["device_id"], self.hub.devices)
+
+        stale = await self.request_enrollment(data={"custom_id": unpair_second}, interaction_type=3)
+        self.assertIn("current pairing", stale["content"])
+
+        unpair_first = both["components"][0]["components"][1]["custom_id"]
+        await self.request_enrollment(data={"custom_id": unpair_first}, interaction_type=3)
+        await asyncio.wait_for(first_control.wait_closed(), 3)
+        self.assertEqual(first_control.close_reason, "credential_revoked")
+        self.assertNotIn(first_device["device_id"], self.hub.devices)
+
+        fresh = await self.request_enrollment()
+        self.assertIn("**Token**", fresh["content"])
+
+    async def test_add_computer_enforces_four_device_limit(self):
+        for _ in range(4):
+            reply = await self.request_enrollment(
+                data={"custom_id": "add:100"} if self.hub.devices else None,
+                interaction_type=3 if self.hub.devices else 2,
+            )
+            await self.enroll(reply["content"].split("```")[3].strip())
+
+        listed = await self.request_enrollment()
+        self.assertEqual(len(listed["components"]), 5)
+        limited = await self.request_enrollment(
+            data={"custom_id": listed["components"][4]["components"][0]["custom_id"]},
+            interaction_type=3,
+        )
+        self.assertIn("Maximum of 4 paired computers reached", limited["content"])
+
     async def test_configurable_cap_applies_to_admin_and_discord_invitations(self):
         with patch.dict(os.environ, {"PRESENTER_CERT_MAX_VALIDITY": "90 days"}):
             self.hub.presenter_auth = PresenterAuth(self.hub)

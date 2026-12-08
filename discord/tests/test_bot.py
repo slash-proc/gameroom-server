@@ -57,9 +57,62 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(calls[0]["url"].endswith("/api/discord/pairing"))
         self.assertEqual(calls[1]["method"], "PATCH")
         self.assertIn("Offline", calls[1]["body"]["content"])
-        button = calls[1]["body"]["components"][0]["components"][0]
-        self.assertEqual(button["label"], "Pair again")
-        self.assertEqual(button["custom_id"], "pair:42:" + "e" * 32)
+        row = calls[1]["body"]["components"][0]["components"]
+        self.assertEqual(row[0]["label"], "Pair again")
+        self.assertEqual(row[0]["custom_id"], "pair:42:" + "e" * 32)
+        self.assertEqual(row[1]["label"], "Remove pairing")
+        self.assertEqual(row[1]["custom_id"], "unpair:42:" + "e" * 32)
+        add_row = calls[1]["body"]["components"][1]["components"]
+        self.assertEqual(add_row[0]["label"], "Add computer")
+        self.assertEqual(add_row[0]["custom_id"], "add:42")
+
+    async def test_multiple_paired_devices_and_actions(self):
+        def handler(call):
+            if call["url"].endswith("/api/discord/pairing"):
+                if call["body"].get("add"):
+                    return {"status": "enrollment_required", "server_url": "https://gameroom.test",
+                            "enrollment_token": "add-token", "enrollment_id": "c" * 32,
+                            "expires_at": 2000000000}
+                return {"status": "paired", "devices": [
+                    {"device_id": "a" * 32, "name": "Desktop", "connected": True, "expires_at": 2000000000},
+                    {"device_id": "b" * 32, "name": "Laptop", "connected": False, "expires_at": 2000000001},
+                ]}
+            if call["url"].endswith("/api/discord/unpair"):
+                return {"status": "removed"}
+            if call["url"].endswith("/api/discord/enrollment-status"):
+                return {"status": "pending"}
+            return {}
+
+        bot, calls = self.mock(handler)
+        await bot.handle(interaction(identifier="1"))
+        await bot.idle()
+        reply = calls[1]["body"]
+        self.assertIn("**Presenter 1** Desktop", reply["content"])
+        self.assertIn("**Presenter 2** Laptop", reply["content"])
+        self.assertEqual(len(reply["components"]), 3)
+        self.assertEqual(reply["components"][0]["components"][0]["custom_id"], "pair:42:" + "a" * 32)
+        self.assertEqual(reply["components"][0]["components"][1]["custom_id"], "unpair:42:" + "a" * 32)
+        self.assertEqual(reply["components"][1]["components"][0]["custom_id"], "pair:42:" + "b" * 32)
+        self.assertEqual(reply["components"][1]["components"][1]["custom_id"], "unpair:42:" + "b" * 32)
+        self.assertEqual(reply["components"][2]["components"][0]["custom_id"], "add:42")
+
+        denied_add = {**interaction(identifier="2", user="43"), "type": 3, "data": {"custom_id": "add:42"}}
+        self.assertEqual((await bot.handle(denied_add))["data"]["flags"], 64)
+        denied_unpair = {**interaction(identifier="3", user="43"), "type": 3, "data": {"custom_id": "unpair:42:" + "a" * 32}}
+        self.assertEqual((await bot.handle(denied_unpair))["data"]["flags"], 64)
+
+        add_click = {**interaction(identifier="4"), "type": 3, "data": {"custom_id": "add:42"}}
+        self.assertEqual(await bot.handle(add_click), {"type": 5, "data": {"flags": 64}})
+        await bot.idle()
+        self.assertTrue(calls[2]["body"]["add"])
+        self.assertIn("add-token", calls[3]["body"]["content"])
+
+        unpair_click = {**interaction(identifier="5"), "type": 3, "data": {"custom_id": "unpair:42:" + "b" * 32}}
+        self.assertEqual(await bot.handle(unpair_click), {"type": 5, "data": {"flags": 64}})
+        await bot.idle()
+        unpair_call = next(c for c in calls if c["url"].endswith("/api/discord/unpair"))
+        self.assertEqual(unpair_call["body"]["device_id"], "b" * 32)
+        self.assertEqual(calls[-1]["body"]["content"], "Pairing removed.")
 
     async def test_pair_again_validates_owner_and_replaces_only_the_named_device(self):
         def handler(call):

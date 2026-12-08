@@ -123,7 +123,7 @@ class ControlHub:
         self.enrollments = enrollments
 
     def issue_enrollment(self, name, expires_in=86400, *, discord_user_id=None, discord_guild_id=None,
-                         discord_channel_id=None, name_locked=False, replace_device=None):
+                         discord_channel_id=None, name_locked=False, replace_devices=()):
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
             raise ApiError(400, "invalid_name", "Name this presenter (up to 80 characters)")
         if type(expires_in) is not int or not 300 <= expires_in <= 604800:
@@ -146,15 +146,17 @@ class ControlHub:
             if discord_id(discord_channel_id):
                 record["announcement_origin"] = {"guild_id": discord_guild_id, "channel_id": discord_channel_id}
         enrollments[identifier] = record
+        replaced = [item for item in replace_devices if item["id"] in self.devices]
         devices = None
-        if replace_device:
+        if replaced:
             devices = self.device_records(self.devices)
-            del devices[replace_device["id"]]
+            for item in replaced:
+                del devices[item["id"]]
         self.store.save(devices=devices, enrollments=enrollments)
         self.enrollments = enrollments
-        if replace_device:
-            replace_device["revoked"] = True
-            del self.devices[replace_device["id"]]
+        for item in replaced:
+            item["revoked"] = True
+            del self.devices[item["id"]]
         return {key: value for key, value in record.items() if key != "token_hash"} | {"enrollment_token": token}
 
     def enroll(self, token, csr_pem=None, validity=None, *, origin=None):
@@ -175,8 +177,6 @@ class ControlHub:
         consumed = record | {"used_at": int(time.time()), "device_id": device_id}
         devices = self.device_records(self.devices)
         user_id = record.get("discord_user_id")
-        if user_id and any(other.get("discord_user_id") == user_id for other in devices.values()):
-            raise ApiError(409, "already_paired", "This Discord account is already paired")
         certificate, issuer_pem = self.presenter_auth.issue(device_id, csr_pem, validity)
         device = {"id": device_id, "name": record["name"], "credential_origin": origin,
                   "name_locked": bool(record.get("name_locked")), **certificate}
@@ -212,7 +212,7 @@ class ControlHub:
                 async with asyncio.timeout(2):
                     await device["socket"].close(1008, reason)
 
-    async def discord_pairing(self, user_id, guild_id, channel_id, username, replace_device_id):
+    async def discord_pairing(self, user_id, guild_id, channel_id, username, replace_device_id, add=False):
         from .viewers import viewer_name
 
         self.require_enrollment_guild(guild_id)
@@ -221,21 +221,54 @@ class ControlHub:
         if not discord_id(user_id):
             raise ApiError(400, "invalid_user", "Expected a Discord user ID")
         username = viewer_name(username) if isinstance(username, str) and username.strip() else f"Discord {user_id}"
-        device = next((record for record in self.devices.values() if record.get("discord_user_id") == user_id), None)
-        if replace_device_id is not None and (not device or device["id"] != replace_device_id):
-            raise ApiError(409, "pairing_changed", "Run /gameroom to view the current pairing")
-        if not replace_device_id and device and device.get("expires_at", 0) > time.time():
-            await self.set_discord_name(device, username)
-            return {"status": "paired", "device_id": device["id"], "name": device["name"],
-                    "expires_at": device["expires_at"], "connected": bool(device.get("socket"))}
+        now = time.time()
+        user_devices = [record for record in self.devices.values() if record.get("discord_user_id") == user_id]
+        active_devices = [record for record in user_devices if record.get("expires_at", 0) > now]
+        replaced = []
+        if replace_device_id is not None:
+            device = next((record for record in user_devices if record["id"] == replace_device_id), None)
+            if not device:
+                raise ApiError(409, "pairing_changed", "Run /gameroom to view the current pairing")
+            replaced = [device]
+        elif not add and active_devices:
+            for record in active_devices:
+                await self.set_discord_name(record, username)
+            return {
+                "status": "paired",
+                "devices": [
+                    {
+                        "device_id": record["id"],
+                        "name": record["name"],
+                        "expires_at": record["expires_at"],
+                        "connected": bool(record.get("socket")),
+                    }
+                    for record in active_devices
+                ],
+            }
+        elif add and len(active_devices) >= 4:
+            raise ApiError(409, "device_limit", "Maximum of 4 paired computers reached")
+        elif not active_devices:
+            replaced = user_devices
         invitation = self.issue_enrollment(username, 600,
                                            discord_user_id=user_id, discord_guild_id=guild_id,
-                                           discord_channel_id=channel_id, name_locked=True, replace_device=device)
-        if device:
-            await self.disconnect_device(device, "credential_revoked")
+                                           discord_channel_id=channel_id, name_locked=True, replace_devices=replaced)
+        for record in replaced:
+            await self.disconnect_device(record, "credential_revoked")
         return {"status": "enrollment_required", "enrollment_id": invitation["id"],
                 "enrollment_token": invitation["enrollment_token"],
                 "expires_at": invitation["expires_at"], "server_url": self.public_url}
+
+    async def discord_unpair(self, user_id, guild_id, device_id):
+        self.require_enrollment_guild(guild_id)
+        if not discord_id(user_id):
+            raise ApiError(400, "invalid_user", "Expected a Discord user ID")
+        if not isinstance(device_id, str) or not device_id:
+            raise ApiError(400, "invalid_device", "Expected a device ID")
+        device = self.devices.get(device_id)
+        if not device or device.get("discord_user_id") != user_id:
+            raise ApiError(409, "pairing_changed", "Run /gameroom to view the current pairing")
+        await self.revoke_device(device_id)
+        return {"status": "removed"}
 
     async def set_discord_name(self, device, username):
         if not username or (device.get("name_locked") and device["name"] == username):
@@ -523,7 +556,10 @@ class ControlHub:
             raise ApiError(400, "invalid_json", "Expected a JSON object")
         if path == "/api/discord/pairing":
             return await self.discord_pairing(body.get("user_id"), body.get("guild_id"), body.get("channel_id"),
-                                              body.get("username"), body.get("replace_device_id"))
+                                              body.get("username"), body.get("replace_device_id"),
+                                              bool(body.get("add")))
+        if path == "/api/discord/unpair":
+            return await self.discord_unpair(body.get("user_id"), body.get("guild_id"), body.get("device_id"))
         if path == "/api/discord/enrollment-status":
             guild_id = body.get("guild_id")
             self.require_enrollment_guild(guild_id)

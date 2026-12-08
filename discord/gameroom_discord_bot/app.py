@@ -248,22 +248,43 @@ class GameroomBot:
             buttons.append({"type": 2, "style": 5, "label": "Open player", "url": link})
         await self.discord(interaction, {"content": content, "components": [{"type": 1, "components": buttons}]}, room_id=room)
 
-    async def pairing(self, interaction, owner, username, replace=None):
+    async def pairing(self, interaction, owner, username, replace=None, *, add=False):
         guild, channel = self.watch_context(interaction)
         request = {"user_id": owner, "guild_id": guild, "channel_id": channel, "username": username}
         if replace is not None:
             request["replace_device_id"] = replace
+        if add:
+            request["add"] = True
         response = await self.api("/api/discord/pairing", request)
         if response["status"] == "paired":
-            state = "Connected" if response["connected"] else "Offline"
+            devices = response.get("devices")
+            if devices is None:
+                devices = [response]
+            entries = []
+            components = []
+            multiple = len(devices) > 1
+            for index, device in enumerate(devices[:4], start=1):
+                label = f"Presenter {index}" if multiple else "Presenter"
+                state = "Connected" if device["connected"] else "Offline"
+                entries.append(
+                    f'**{label}** {device["name"]}\n'
+                    f'**Status** {state}\n'
+                    f'**Certificate expires** <t:{device["expires_at"]}:D>'
+                )
+                components.append({"type": 1, "components": [
+                    {"type": 2, "style": 2, "label": "Pair again",
+                     "custom_id": f'pair:{owner}:{device["device_id"]}'},
+                    {"type": 2, "style": 4, "label": "Remove pairing",
+                     "custom_id": f'unpair:{owner}:{device["device_id"]}'},
+                ]})
+            if len(components) < 5:
+                components.append({"type": 1, "components": [
+                    {"type": 2, "style": 1, "label": "Add computer",
+                     "custom_id": f"add:{owner}"},
+                ]})
             await self.discord(interaction, {
-                "content": (f'**Presenter** {response["name"]}\n'
-                            f'**Status** {state}\n'
-                            f'**Certificate expires** <t:{response["expires_at"]}:D>'),
-                "components": [{"type": 1, "components": [{
-                    "type": 2, "style": 4, "label": "Pair again",
-                    "custom_id": f'pair:{owner}:{response["device_id"]}',
-                }]}],
+                "content": "\n\n".join(entries),
+                "components": components,
                 "embeds": [],
             })
             return
@@ -284,6 +305,20 @@ class GameroomBot:
         task = asyncio.create_task(self.watch_pairing_reply(interaction, enrollment, response["expires_at"]))
         self.reply_watchers.add(task)
         task.add_done_callback(self.reply_watchers.discard)
+
+    async def remove_pairing(self, interaction, owner, device_id):
+        guild, channel = self.watch_context(interaction)
+        await self.api("/api/discord/unpair", {
+            "user_id": owner,
+            "guild_id": guild,
+            "channel_id": channel,
+            "device_id": device_id,
+        })
+        await self.discord(interaction, {
+            "content": "Pairing removed.",
+            "components": [],
+            "embeds": [],
+        })
 
     async def watch_pairing_reply(self, interaction, enrollment, expires_at):
         deadline = self.recent.get(interaction["id"], 0)
@@ -332,6 +367,20 @@ class GameroomBot:
                 if original_owner != owner:
                     return ephemeral("Run /gameroom to manage your presenter.")
                 self.background(interaction, lambda: self.pairing(interaction, owner, user.get("username"), replace))
+                return {"type": 5, "data": {"flags": 64}}
+            unpair = re.fullmatch(r"unpair:([0-9]{1,20}):([a-f0-9]{32})", custom_id)
+            if unpair:
+                original_owner, device_id = unpair.groups()
+                if original_owner != owner:
+                    return ephemeral("Run /gameroom to manage your presenter.")
+                self.background(interaction, lambda: self.remove_pairing(interaction, owner, device_id))
+                return {"type": 5, "data": {"flags": 64}}
+            add = re.fullmatch(r"add:([0-9]{1,20})", custom_id)
+            if add:
+                (original_owner,) = add.groups()
+                if original_owner != owner:
+                    return ephemeral("Run /gameroom to manage your presenter.")
+                self.background(interaction, lambda: self.pairing(interaction, owner, user.get("username"), add=True))
                 return {"type": 5, "data": {"flags": 64}}
             watch = re.fullmatch(r"watch:([A-Za-z0-9_-]{1,32}):([0-9]{1,20}):([0-9]{1,20}):([0-9]{1,10})",
                                  custom_id)
