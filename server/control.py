@@ -159,9 +159,11 @@ class ControlHub:
             del self.devices[item["id"]]
         return {key: value for key, value in record.items() if key != "token_hash"} | {"enrollment_token": token}
 
-    def enroll(self, token, csr_pem=None, validity=None, *, origin=None):
+    def enroll(self, token, csr_pem=None, validity=None, *, origin=None, name=None):
         if not isinstance(token, str) or not 1 <= len(token) <= 256:
             raise ApiError(401, "invalid_enrollment", "Enrollment token is invalid, expired, or already used")
+        if name is not None and (not isinstance(name, str) or not 1 <= len(name.strip()) <= 80):
+            raise ApiError(400, "invalid_name", "Name this presenter (up to 80 characters)")
         try:
             hashed = digest(token)
         except UnicodeEncodeError:
@@ -178,8 +180,10 @@ class ControlHub:
         devices = self.device_records(self.devices)
         user_id = record.get("discord_user_id")
         certificate, issuer_pem = self.presenter_auth.issue(device_id, csr_pem, validity)
-        device = {"id": device_id, "name": record["name"], "credential_origin": origin,
-                  "name_locked": bool(record.get("name_locked")), **certificate}
+        device_name = name.strip() if user_id and isinstance(name, str) else record["name"]
+        name_locked = bool(record.get("name_locked")) and not (user_id and isinstance(name, str))
+        device = {"id": device_id, "name": device_name, "credential_origin": origin,
+                  "name_locked": name_locked, **certificate}
         if user_id:
             device["discord_user_id"] = user_id
             if "announcement_origin" in record:
@@ -223,7 +227,10 @@ class ControlHub:
         username = viewer_name(username) if isinstance(username, str) and username.strip() else f"Discord {user_id}"
         now = time.time()
         user_devices = [record for record in self.devices.values() if record.get("discord_user_id") == user_id]
-        active_devices = [record for record in user_devices if record.get("expires_at", 0) > now]
+        active_devices = [
+            record for record in user_devices
+            if record.get("expires_at", 0) > now and not record.get("name_locked")
+        ]
         replaced = []
         if replace_device_id is not None:
             device = next((record for record in user_devices if record["id"] == replace_device_id), None)
@@ -231,8 +238,6 @@ class ControlHub:
                 raise ApiError(409, "pairing_changed", "Run /gameroom to view the current pairing")
             replaced = [device]
         elif not add and active_devices:
-            for record in active_devices:
-                await self.set_discord_name(record, username)
             return {
                 "status": "paired",
                 "devices": [
@@ -532,7 +537,8 @@ class ControlHub:
             # The password alias only transports dynamically issued tokens for
             # existing presenters. No server-wide password or admin fallback.
             result = self.enroll(body.get("enrollment_token", body.get("password")),
-                                 body.get("csr_pem"), body.get("validity"), origin=self.presenter_origin(request))
+                                 body.get("csr_pem"), body.get("validity"),
+                                 origin=self.presenter_origin(request), name=body.get("name"))
             return web.json_response(result, status=201, headers={"Cache-Control": "no-store"})
         if path == "/api/presenter/auth/challenge":
             result = self.presenter_auth.challenge(body, self.presenter_origin(request))
@@ -667,6 +673,14 @@ class ControlHub:
                             raise ApiError(400, "unsupported_protocol", "Use presenter control version 2")
                         if "stream_password" in message:
                             await self.viewer_password(device, message["stream_password"])
+                        if "name" in message and not device.get("name_locked"):
+                            raw_name = message.get("name")
+                            if not isinstance(raw_name, str) or not 1 <= len(raw_name.strip()) <= 80:
+                                raise ApiError(400, "invalid_name", "Name this presenter (up to 80 characters)")
+                            new_name = raw_name.strip()
+                            if device["name"] != new_name:
+                                device["name"] = new_name
+                                self.persist()
                         ready = True
                         current = self.rooms.get(device.get("room_id"))
                         await self.send(device, {"type": "state", "device_id": device["id"],

@@ -135,7 +135,8 @@ class PlainHttpTests(unittest.IsolatedAsyncioTestCase):
                            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Presenter")]))
                            .sign(key, None))
                     device = hub.enroll(invitation["enrollment_token"],
-                                        csr.public_bytes(serialization.Encoding.PEM).decode())
+                                        csr.public_bytes(serialization.Encoding.PEM).decode(),
+                                        name="Test PC")
                     fingerprint = hub.devices[device["device_id"]]["certificate_fingerprint"]
                     origin = f"http://127.0.0.1:{port}"
                     async with ClientSession() as client:
@@ -381,15 +382,18 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         async with self.http.post(self.url + path, json=body) as response:
             return response.status, await response.json()
 
-    async def enroll(self, token, validity=None):
+    async def enroll(self, token, validity=None, name="Test PC"):
         key = MLDSA87PrivateKey.generate()
         csr = (x509.CertificateSigningRequestBuilder()
                .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Presenter")]))
                .sign(key, None))
-        status, device = await self.post("/api/devices", {
+        payload = {
             "enrollment_token": token, "csr_pem": csr.public_bytes(serialization.Encoding.PEM).decode(),
             "validity": validity,
-        })
+        }
+        if name is not None:
+            payload["name"] = name
+        status, device = await self.post("/api/devices", payload)
         self.assertEqual(status, 201, device)
         return device, key
 
@@ -435,7 +439,7 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         connected = await self.message(control, "connected")
         self.assertEqual(connected["protocol_version"], 2)
         self.assertIs(connected["discord_enabled"], True)
-        self.assertTrue(connected["name_locked"])
+        self.assertFalse(connected["name_locked"])
         await control.send(json.dumps({"type": "hello", "device_id": device["device_id"],
                                        "protocol_version": 2, "stream_password": "owner-test-password"}))
         self.assertEqual((await self.message(control, "state"))["status"], "connected")
@@ -503,8 +507,8 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 401)
         token = second["content"].split("```")[3].strip()
         device, key = await self.enroll(token, {"value": 2, "unit": "hours"})
-        self.assertEqual(device["name"], "streamer-100")
-        self.assertTrue(device["name_locked"])
+        self.assertEqual(device["name"], "Test PC")
+        self.assertFalse(device["name_locked"])
         self.assertNotIn("device_token", device)
         self.assertLessEqual(abs(device["expires_at"] - time.time() - 7200), 2)
         self.assertEqual((await self.post("/api/devices", {"enrollment_token": token}))[0], 401)
@@ -586,6 +590,32 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
             interaction_type=3,
         )
         self.assertIn("Maximum of 4 paired computers reached", limited["content"])
+
+    async def test_discord_pairing_without_computer_name_requires_repairing_and_hello_updates_name(self):
+        first = await self.request_enrollment()
+        unnamed, _ = await self.enroll(first["content"].split("```")[3].strip(), name=None)
+        self.assertTrue(unnamed["name_locked"])
+        status, error = await self.challenge("/control", unnamed)
+        self.assertEqual((status, error["error"]), (401, "pairing_required"))
+
+        re_pair = await self.request_enrollment()
+        self.assertIn("**Token**", re_pair["content"])
+        self.assertNotIn(unnamed["device_id"], self.hub.devices)
+
+        named, key = await self.enroll(re_pair["content"].split("```")[3].strip(), name="Desktop")
+        self.assertEqual(named["name"], "Desktop")
+        self.assertFalse(named["name_locked"])
+
+        control = await self.socket("/control", await self.grant("/control", named, key))
+        await self.message(control, "connected")
+        await control.send(json.dumps({
+            "type": "hello", "device_id": named["device_id"], "protocol_version": 2, "name": "Living Room PC",
+        }))
+        self.assertEqual((await self.message(control, "state"))["status"], "connected")
+        self.assertEqual(self.hub.devices[named["device_id"]]["name"], "Living Room PC")
+
+        listed = await self.request_enrollment()
+        self.assertIn("Living Room PC", listed["content"])
 
     async def test_configurable_cap_applies_to_admin_and_discord_invitations(self):
         with patch.dict(os.environ, {"PRESENTER_CERT_MAX_VALIDITY": "90 days"}):

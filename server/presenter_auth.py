@@ -161,7 +161,7 @@ class PresenterAuth:
     def check(device):
         if not device or device.get("revoked"):
             raise ApiError(401, "credential_revoked", "Pair this presenter again")
-        if "certificate_pem" not in device:
+        if "certificate_pem" not in device or (device.get("discord_user_id") and device.get("name_locked")):
             raise ApiError(401, "pairing_required", "Pair this presenter again")
         if device["expires_at"] <= time.time():
             raise ApiError(401, "credential_expired", "Pair this presenter again")
