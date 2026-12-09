@@ -179,9 +179,11 @@ class ControlHub:
         consumed = record | {"used_at": int(time.time()), "device_id": device_id}
         devices = self.device_records(self.devices)
         user_id = record.get("discord_user_id")
+        if user_id and (not isinstance(name, str) or not 1 <= len(name.strip()) <= 80):
+            raise ApiError(400, "invalid_name", "Name this presenter (up to 80 characters)")
         certificate, issuer_pem = self.presenter_auth.issue(device_id, csr_pem, validity)
-        device_name = name.strip() if user_id and isinstance(name, str) else record["name"]
-        name_locked = bool(record.get("name_locked")) and not (user_id and isinstance(name, str))
+        device_name = name.strip() if user_id else record["name"]
+        name_locked = False
         device = {"id": device_id, "name": device_name, "credential_origin": origin,
                   "name_locked": name_locked, **certificate}
         if user_id:

@@ -593,18 +593,30 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discord_pairing_without_computer_name_requires_repairing_and_hello_updates_name(self):
         first = await self.request_enrollment()
-        unnamed, _ = await self.enroll(first["content"].split("```")[3].strip(), name=None)
-        self.assertTrue(unnamed["name_locked"])
-        status, error = await self.challenge("/control", unnamed)
-        self.assertEqual((status, error["error"]), (401, "pairing_required"))
+        token = first["content"].split("```")[3].strip()
+        key = MLDSA87PrivateKey.generate()
+        csr = (x509.CertificateSigningRequestBuilder()
+               .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Presenter")]))
+               .sign(key, None))
+        status, rejected = await self.post("/api/devices", {
+            "enrollment_token": token, "csr_pem": csr.public_bytes(serialization.Encoding.PEM).decode(),
+        })
+        self.assertEqual((status, rejected["error"]), (400, "invalid_name"))
 
-        re_pair = await self.request_enrollment()
-        self.assertIn("**Token**", re_pair["content"])
-        self.assertNotIn(unnamed["device_id"], self.hub.devices)
-
-        named, key = await self.enroll(re_pair["content"].split("```")[3].strip(), name="Desktop")
+        named, key = await self.enroll(token, name="Desktop")
         self.assertEqual(named["name"], "Desktop")
         self.assertFalse(named["name_locked"])
+
+        legacy_id = "f" * 32
+        self.hub.devices[legacy_id] = {
+            "id": legacy_id, "name": "streamer-100", "name_locked": True, "discord_user_id": "100",
+            "expires_at": int(time.time()) + 3600, "certificate_pem": named["certificate_pem"],
+            "certificate_fingerprint": self.fingerprint(named),
+        }
+        status, error = await self.challenge("/control", {
+            "device_id": legacy_id, "certificate_pem": named["certificate_pem"],
+        })
+        self.assertEqual((status, error["error"]), (401, "pairing_required"))
 
         control = await self.socket("/control", await self.grant("/control", named, key))
         await self.message(control, "connected")
