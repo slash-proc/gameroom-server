@@ -1,5 +1,6 @@
 """Discord command flow; all relay ownership is also checked by the server."""
 import asyncio
+from datetime import datetime, timezone
 import logging
 import re
 import time
@@ -260,22 +261,21 @@ class GameroomBot:
             devices = response.get("devices")
             if devices is None:
                 devices = [response]
-            entries = []
             components = []
             for device in devices[:4]:
                 state = "Connected" if device["connected"] else "Offline"
-                entries.append(
-                    f'**Presenter** {device["name"]}, '
-                    f'**Status** {state}, '
-                    f'**Certificate expires** <t:{device["expires_at"]}:D>'
-                )
+                expires = datetime.fromtimestamp(device["expires_at"], tz=timezone.utc).strftime("%Y-%m-%d")
                 components.append({"type": 1, "components": [
                     {"type": 2, "style": 2, "label": device["name"][:80],
-                     "custom_id": f'device:{device["device_id"]}', "disabled": True},
+                     "custom_id": f'name:{device["device_id"]}', "disabled": True},
+                    {"type": 2, "style": 2, "label": state,
+                     "custom_id": f'status:{device["device_id"]}', "disabled": True},
                     {"type": 2, "style": 2, "label": "Pair again",
                      "custom_id": f'pair:{owner}:{device["device_id"]}'},
                     {"type": 2, "style": 4, "label": "Remove pairing",
                      "custom_id": f'unpair:{owner}:{device["device_id"]}'},
+                    {"type": 2, "style": 2, "label": f"Expires {expires}",
+                     "custom_id": f'expires:{device["device_id"]}', "disabled": True},
                 ]})
             if len(components) < 5:
                 components.append({"type": 1, "components": [
@@ -283,7 +283,7 @@ class GameroomBot:
                      "custom_id": f"add:{owner}"},
                 ]})
             await self.discord(interaction, {
-                "content": "\n".join(entries),
+                "content": "",
                 "components": components,
                 "embeds": [],
             })

@@ -513,9 +513,10 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(abs(device["expires_at"] - time.time() - 7200), 2)
         self.assertEqual((await self.post("/api/devices", {"enrollment_token": token}))[0], 401)
         paired = await self.request_enrollment()
-        self.assertIn("Offline", paired["content"])
+        self.assertEqual(paired["content"], "")
+        self.assertEqual(paired["components"][0]["components"][1]["label"], "Offline")
         self.assertNotIn("**Token**", paired["content"])
-        button = paired["components"][0]["components"][1]["custom_id"]
+        button = paired["components"][0]["components"][2]["custom_id"]
         control = await self.connected(device, key)
         stale_grant = await self.grant("/control", device, key)
         reply = await self.request_enrollment(data={"custom_id": button}, interaction_type=3)
@@ -540,8 +541,10 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         paired = await self.request_enrollment()
         self.assertEqual(paired["components"][0]["components"][0]["label"], "Test PC")
         self.assertTrue(paired["components"][0]["components"][0]["disabled"])
-        self.assertEqual(paired["components"][0]["components"][1]["label"], "Pair again")
-        self.assertEqual(paired["components"][0]["components"][2]["label"], "Remove pairing")
+        self.assertEqual(paired["components"][0]["components"][1]["label"], "Connected")
+        self.assertEqual(paired["components"][0]["components"][2]["label"], "Pair again")
+        self.assertEqual(paired["components"][0]["components"][3]["label"], "Remove pairing")
+        self.assertTrue(paired["components"][0]["components"][4]["label"].startswith("Expires "))
         self.assertEqual(paired["components"][1]["components"][0]["label"], "Add computer")
 
         add_reply = await self.request_enrollment(
@@ -554,11 +557,12 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(first_control.close_code)
 
         both = await self.request_enrollment()
-        self.assertIn("**Presenter** Test PC", both["content"])
+        self.assertEqual(both["components"][0]["components"][0]["label"], "Test PC")
+        self.assertEqual(both["components"][1]["components"][0]["label"], "Test PC")
         self.assertEqual(len(both["components"]), 3)
         self.assertEqual(both["components"][2]["components"][0]["label"], "Add computer")
 
-        unpair_second = both["components"][1]["components"][2]["custom_id"]
+        unpair_second = both["components"][1]["components"][3]["custom_id"]
         removed = await self.request_enrollment(data={"custom_id": unpair_second}, interaction_type=3)
         self.assertEqual(removed["content"], "Pairing removed.")
         self.assertNotIn(second_device["device_id"], self.hub.devices)
@@ -567,7 +571,7 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         stale = await self.request_enrollment(data={"custom_id": unpair_second}, interaction_type=3)
         self.assertIn("current pairing", stale["content"])
 
-        unpair_first = both["components"][0]["components"][2]["custom_id"]
+        unpair_first = both["components"][0]["components"][3]["custom_id"]
         await self.request_enrollment(data={"custom_id": unpair_first}, interaction_type=3)
         await asyncio.wait_for(first_control.wait_closed(), 3)
         self.assertEqual(first_control.close_reason, "credential_revoked")
@@ -628,7 +632,7 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.hub.devices[named["device_id"]]["name"], "Living Room PC")
 
         listed = await self.request_enrollment()
-        self.assertIn("Living Room PC", listed["content"])
+        self.assertEqual(listed["components"][0]["components"][0]["label"], "Living Room PC")
 
     async def test_configurable_cap_applies_to_admin_and_discord_invitations(self):
         with patch.dict(os.environ, {"PRESENTER_CERT_MAX_VALIDITY": "90 days"}):
