@@ -265,8 +265,8 @@ class GameroomBot:
             for device in devices[:4]:
                 state = "Connected" if device["connected"] else "Offline"
                 entries.append(
-                    f'**Presenter** {device["name"]}\n'
-                    f'**Status** {state}\n'
+                    f'**Presenter** {device["name"]}, '
+                    f'**Status** {state}, '
                     f'**Certificate expires** <t:{device["expires_at"]}:D>'
                 )
                 components.append({"type": 1, "components": [
@@ -283,7 +283,7 @@ class GameroomBot:
                      "custom_id": f"add:{owner}"},
                 ]})
             await self.discord(interaction, {
-                "content": "\n\n".join(entries),
+                "content": "\n".join(entries),
                 "components": components,
                 "embeds": [],
             })
