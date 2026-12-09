@@ -262,16 +262,16 @@ class GameroomBot:
                 devices = [response]
             entries = []
             components = []
-            multiple = len(devices) > 1
-            for index, device in enumerate(devices[:4], start=1):
-                label = f"Presenter {index}" if multiple else "Presenter"
+            for device in devices[:4]:
                 state = "Connected" if device["connected"] else "Offline"
                 entries.append(
-                    f'**{label}** {device["name"]}\n'
+                    f'**Presenter** {device["name"]}\n'
                     f'**Status** {state}\n'
                     f'**Certificate expires** <t:{device["expires_at"]}:D>'
                 )
                 components.append({"type": 1, "components": [
+                    {"type": 2, "style": 2, "label": device["name"][:80],
+                     "custom_id": f'device:{device["device_id"]}', "disabled": True},
                     {"type": 2, "style": 2, "label": "Pair again",
                      "custom_id": f'pair:{owner}:{device["device_id"]}'},
                     {"type": 2, "style": 4, "label": "Remove pairing",
