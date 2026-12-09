@@ -738,7 +738,31 @@ class EmbeddedDiscordTests(unittest.IsolatedAsyncioTestCase):
         link = player["components"][0]["components"][1]["url"]
         self.assertIn("#invite=", link)
         code = parse_qs(urlsplit(link).fragment)["invite"][0]
-        async with self.http.post(self.url + f"/api/viewer/{room}/invite", json={"code": code}) as reply:
+        before_patches = len(self.transport.calls_for("PATCH", "webhooks/"))
+        with patch("gameroom_discord_bot.app.ANNOUNCEMENT_POLL_SECONDS", .01):
+            async with self.http.post(self.url + f"/api/viewer/{room}/invite", json={"code": code}) as reply:
+                self.assertEqual(reply.status, 204)
+            patches = await self.wait_for_calls("PATCH", "webhooks/", count=before_patches + 1)
+            reset_buttons = patches[-1][1]["components"][0]["components"]
+            self.assertEqual(len(reset_buttons), 1)
+            self.assertEqual(reset_buttons[0]["label"], "Watch stream")
+            self.assertEqual(reset_buttons[0]["custom_id"], button)
+            self.assertFalse(reset_buttons[0].get("disabled", False))
+
+        reopened = await self.interaction(
+            {"custom_id": reset_buttons[0]["custom_id"]},
+            owner="300",
+            interaction_type=3,
+            guild_id=GUILD,
+            channel_id=OTHER_CHANNEL,
+            nickname="Discord viewer",
+        )
+        self.assertEqual(reopened["data"]["flags"], 64)
+        await self.bot.idle()
+        new_link = self.transport.calls_for("PATCH", "webhooks/")[-1][1]["components"][0]["components"][1]["url"]
+        new_code = parse_qs(urlsplit(new_link).fragment)["invite"][0]
+        self.assertNotEqual(new_code, code)
+        async with self.http.post(self.url + f"/api/viewer/{room}/invite", json={"code": new_code}) as reply:
             self.assertEqual(reply.status, 204)
         same_room, _ = await self.publish(control, device, key, restart=publisher)
         self.assertEqual(same_room, room)

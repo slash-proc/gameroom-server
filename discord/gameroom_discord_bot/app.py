@@ -63,14 +63,14 @@ class GameroomBot:
         token = quote(str(interaction.get("token", "")), safe="")
         return f"{DISCORD_API}/webhooks/{self.application_id}/{token}"
 
-    async def discord(self, interaction, data, *, room_id=None):
+    async def discord(self, interaction, data, *, room_id=None, invite_id=None, watch_custom_id=None):
         url = self.interaction_webhook(interaction) + "/messages/@original"
         response = await self.transport.request("PATCH", url,
             headers={"Content-Type": "application/json"}, body={**data, "allowed_mentions": {"parse": []}})
         if not 200 <= response.status < 300:
             raise RuntimeError(f"Discord response failed ({response.status})")
         if room_id:
-            self.track_room_reply(room_id, interaction)
+            self.track_room_reply(room_id, interaction, invite_id=invite_id, watch_custom_id=watch_custom_id)
         return response.body
 
     async def report_error(self, interaction, error, room_id=None):
@@ -128,7 +128,7 @@ class GameroomBot:
                 await asyncio.sleep(min(5, max(0.25, delay)) if isinstance(delay, (int, float)) else 1)
         LOG.warning("Could not delete the Discord session message after retrying")
 
-    def track_room_reply(self, room_id, interaction):
+    def track_room_reply(self, room_id, interaction, *, invite_id=None, watch_custom_id=None):
         expires_at = self.recent.get(interaction.get("id"), self.now() + 900)
         if expires_at <= self.now():
             return
@@ -137,20 +137,44 @@ class GameroomBot:
             task = asyncio.create_task(self.watch_room_replies(room_id, replies))
             self.reply_watchers.add(task)
             task.add_done_callback(self.reply_watchers.discard)
-        self.room_replies[room_id][self.interaction_webhook(interaction) + "/messages/@original"] = expires_at
+        url = self.interaction_webhook(interaction) + "/messages/@original"
+        self.room_replies[room_id][url] = {
+            "expires_at": expires_at,
+            "invite_id": invite_id,
+            "watch_custom_id": watch_custom_id,
+        }
 
     async def watch_room_replies(self, room_id, replies):
         try:
             while True:
                 await asyncio.sleep(ANNOUNCEMENT_POLL_SECONDS)
                 now = self.now()
-                for url, expiry in tuple(replies.items()):
-                    if expiry <= now:
+                for url, entry in tuple(replies.items()):
+                    if entry["expires_at"] <= now:
                         del replies[url]
                 if not replies:
                     return
                 try:
-                    await self.api("/api/discord/room-status", {"room_id": room_id})
+                    invite_ids = [entry["invite_id"] for entry in replies.values() if entry["invite_id"]]
+                    status = await self.api("/api/discord/room-status", {
+                        "room_id": room_id, "invite_ids": invite_ids,
+                    })
+                    if isinstance(status.get("pending_invites"), list):
+                        pending = set(status["pending_invites"])
+                        for url, entry in tuple(replies.items()):
+                            if entry["invite_id"] and entry["invite_id"] not in pending:
+                                entry["invite_id"] = None
+                                if entry["watch_custom_id"]:
+                                    await self.transport.request("PATCH", url,
+                                        headers={"Content-Type": "application/json"},
+                                        body={
+                                            "content": "",
+                                            "components": [{"type": 1, "components": [{
+                                                "type": 2, "style": 1, "label": "Watch stream",
+                                                "custom_id": entry["watch_custom_id"],
+                                            }]}],
+                                            "allowed_mentions": {"parse": []},
+                                        })
                 except ApiError as error:
                     if error.status == 404 and error.body.get("error") == "room_not_found":
                         break
@@ -168,8 +192,8 @@ class GameroomBot:
 
         # Detach the list before deleting. Any reply delivered during cleanup
         # gets a new watcher and will observe the same closed room.
-        for url, expiry in replies.items():
-            if expiry > self.now():
+        for url, entry in replies.items():
+            if entry["expires_at"] > self.now():
                 await self.delete_message(url)
 
     @staticmethod
@@ -238,6 +262,7 @@ class GameroomBot:
             request["capture_epoch"] = int(capture_epoch)
         result = await self.api("/api/discord/watch", request)
         buttons = [{"type": 2, "style": 2, "label": "Watch stream", "custom_id": "watch_link_sent", "disabled": True}]
+        invite_id = None
         if result.get("status") == "already_watching":
             content = "Already watching."
         else:
@@ -247,7 +272,15 @@ class GameroomBot:
             if parsed.scheme != "https" or not parsed.hostname:
                 raise RuntimeError("The server returned a watch link without HTTPS.")
             buttons.append({"type": 2, "style": 5, "label": "Open player", "url": link})
-        await self.discord(interaction, {"content": content, "components": [{"type": 1, "components": buttons}]}, room_id=room)
+            invite_id = result.get("invite_id")
+        watch_custom_id = f"watch:{room}:{guild}:{channel}:{capture_epoch}"
+        await self.discord(
+            interaction,
+            {"content": content, "components": [{"type": 1, "components": buttons}]},
+            room_id=room,
+            invite_id=invite_id,
+            watch_custom_id=watch_custom_id if invite_id else None,
+        )
 
     async def pairing(self, interaction, owner, username, replace=None, *, add=False):
         guild, channel = self.watch_context(interaction)
@@ -393,6 +426,8 @@ class GameroomBot:
                 if context != (guild, channel):
                     return ephemeral("Open the watch button in its original channel.")
                 self.background(interaction, lambda: self.open_player(interaction, room, owner, member, user, capture_epoch))
+                if (interaction.get("message") or {}).get("flags", 0) & 64:
+                    return {"type": 6}
                 return {"type": 5, "data": {"flags": 64}}
         if interaction.get("type") == 2 and data.get("name") == "gameroom":
             self.background(interaction, lambda: self.pairing(interaction, owner, user.get("username")))

@@ -124,7 +124,8 @@ class ViewerAccess:
             elif invite["identity"]["user_id"] == identity["user_id"]:
                 return invite["code"]
         code = secrets.token_urlsafe(32)
-        invites[digest(code)] = {"code": code, "identity": identity, "expires": now + cls.invite_lifetime}
+        invites[digest(code)] = {"id": secrets.token_hex(16), "code": code,
+                                 "identity": identity, "expires": now + cls.invite_lifetime}
         return code
 
     @classmethod

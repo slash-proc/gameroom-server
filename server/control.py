@@ -585,7 +585,18 @@ class ControlHub:
             room_id = body.get("room_id")
             if not isinstance(room_id, str):
                 raise ApiError(400, "invalid_room", "Expected a room ID")
-            return {"status": self.room(room_id)["status"]}
+            room = self.room(room_id)
+            result = {"status": room["status"]}
+            invite_ids = body.get("invite_ids")
+            if isinstance(invite_ids, list):
+                now = time.monotonic()
+                pending = {
+                    invite["id"]
+                    for invite in room["discord_invites"].values()
+                    if invite["expires"] > now
+                }
+                result["pending_invites"] = [item for item in invite_ids if isinstance(item, str) and item in pending]
+            return result
         if path == "/api/discord/watch":
             from .viewers import ViewerAccess, viewer_name
 
@@ -604,7 +615,9 @@ class ControlHub:
             code = ViewerAccess.discord_invite(room, {"name": viewer_name(body.get("nickname")),
                                                        "user_id": user_id, "guild_id": guild_id,
                                                        "channel_id": channel_id})
-            return {"watch_url": room["watch_url"].split("#", 1)[0] + f"#invite={code}"}
+            invite_id = room["discord_invites"][digest(code)]["id"]
+            return {"watch_url": room["watch_url"].split("#", 1)[0] + f"#invite={code}",
+                    "invite_id": invite_id}
         raise ApiError(404, "not_found", "Unknown control endpoint")
 
     async def viewer_password(self, device, password):
